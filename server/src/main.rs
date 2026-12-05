@@ -4,6 +4,7 @@ mod fetcher;
 mod hub;
 mod models;
 mod ws;
+mod frontend;
 
 use config::AppConfig;
 use hub::TrainHub;
@@ -14,13 +15,20 @@ use std::sync::Arc;
 #[rocket::main]
 async fn main() -> Result<(), rocket::Error> {
     let config = AppConfig::from_env();
-    let hub = TrainHub::new(config);
+    let hub = TrainHub::new(config.clone());
 
     let bg_hub = Arc::clone(&hub);
 
     let _rocket = rocket::build()
         .manage(hub)
-        .mount("/", routes![ws::health, ws::stations, ws::ws_trains])
+        .manage(config)
+        .mount("/", routes![
+            ws::health,
+            ws::stations,
+            ws::ws_trains,
+            frontend::index,
+            frontend::assets
+        ])
         .attach(AdHoc::on_liftoff("Train Fetcher", move |_| {
             Box::pin(async move {
                 rocket::tokio::spawn(bg_hub.run_fetch_loop());
