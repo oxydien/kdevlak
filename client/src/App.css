@@ -1,0 +1,30 @@
+@import 'tailwindcss';
+
+.lucide-icon {
+    max-width: 1em;
+    max-height: 1em;
+}
+
+button {
+    cursor: pointer;
+}
+
+.theme-input::placeholder {
+    color: var(--ui-text-muted);
+}
+
+.theme-input:focus {
+    border-color: var(--ui-accent) !important;
+}
+
+.theme-divide > * + * {
+    border-color: var(--ui-border);
+}
+
+.theme-hover-text:hover {
+    color: var(--ui-text-primary);
+}
+
+.theme-hover-surface:hover {
+    background-color: var(--ui-bg-elevated);
+}
