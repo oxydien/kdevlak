@@ -30,13 +30,7 @@ function decodeStationTuple(row: StationTuple): Station {
   };
 }
 
-export async function fetchStations(): Promise<StationSnapshot> {
-  const res = await fetch('/api/stations');
-  if (!res.ok) {
-    throw new Error(`Stations HTTP ${res.status}`);
-  }
-  const buf = await res.arrayBuffer();
-  const raw = decode(new Uint8Array(buf));
+export function decodeStationSnapshot(raw: unknown): StationSnapshot {
   if (!Array.isArray(raw)) {
     throw new Error('Invalid stations MessagePack payload');
   }
@@ -48,4 +42,13 @@ export async function fetchStations(): Promise<StationSnapshot> {
     stations: rows.map(decodeStationTuple),
     error: tuple[3] ?? null,
   };
+}
+
+export async function fetchStations(): Promise<StationSnapshot> {
+  const res = await fetch('/api/stations');
+  if (!res.ok) {
+    throw new Error(`Stations HTTP ${res.status}`);
+  }
+  const buf = await res.arrayBuffer();
+  return decodeStationSnapshot(decode(new Uint8Array(buf)));
 }

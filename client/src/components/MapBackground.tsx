@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js';
 import { THEME } from '../config/theme';
+import type { MapVectorData } from '../types/map';
 import {
   CZ_BOUNDS,
   MAJOR_CITIES,
@@ -11,6 +12,7 @@ import {
 
 export interface MapBackgroundProps {
   zoom: number;
+  mapGeometry?: MapVectorData | null;
 }
 
 /**
@@ -36,22 +38,67 @@ export function MapBackground(props: MapBackgroundProps) {
         rx={8}
       />
 
-      <image
-        href="/assets/cz-map.svg"
-        x={0}
-        y={0}
-        width={MAP_WIDTH}
-        height={MAP_HEIGHT}
-        preserveAspectRatio="none"
-      />
-      <image
-        href="/assets/cz-track-map.svg"
-        x={0}
-        y={0}
-        width={MAP_WIDTH}
-        height={MAP_HEIGHT}
-        preserveAspectRatio="none"
-      />
+      <Show
+        when={props.mapGeometry}
+        fallback={
+          <>
+            <image
+              href="/assets/cz-map.svg"
+              x={0}
+              y={0}
+              width={MAP_WIDTH}
+              height={MAP_HEIGHT}
+              preserveAspectRatio="none"
+            />
+            <image
+              href="/assets/cz-track-map.svg"
+              x={0}
+              y={0}
+              width={MAP_WIDTH}
+              height={MAP_HEIGHT}
+              preserveAspectRatio="none"
+            />
+          </>
+        }
+      >
+        {(geom) => (
+          <svg
+            x={0}
+            y={0}
+            width={MAP_WIDTH}
+            height={MAP_HEIGHT}
+            viewBox={`0 0 ${geom().width} ${geom().height}`}
+            preserveAspectRatio="none"
+          >
+            <g
+              fill="none"
+              stroke={geom().outline_color}
+              stroke-width={geom().outline_stroke}
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            >
+              <For each={geom().outline_paths}>
+                {(d) => <path d={d} />}
+              </For>
+            </g>
+            <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <For each={geom().rail_layers}>
+                {(layer) => (
+                  <For each={layer.paths}>
+                    {(d) => (
+                      <path
+                        stroke={layer.color}
+                        stroke-width={layer.width}
+                        d={d}
+                      />
+                    )}
+                  </For>
+                )}
+              </For>
+            </g>
+          </svg>
+        )}
+      </Show>
 
       {/* WGS84 Graticule */}
       <g

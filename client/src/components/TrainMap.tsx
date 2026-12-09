@@ -2,14 +2,18 @@ import { Building2, MapPin, Minus, Plus, RotateCcw } from '@lucide/solid';
 import { Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import { THEME } from '../config/theme';
 import { t } from '../i18n';
+import type { MapQuality, MapVectorData } from '../types/map';
 import type { Station } from '../types/station';
 import { formatTrainTitle, getTrainColor, type Train } from '../types/train';
 import { MAP_HEIGHT, MAP_WIDTH, projectLonLat } from '../utils/geo';
-import { MapBackground } from './MapBackground';
+import { drawMapBackground, getCompiledMapGeometry } from '../utils/mapRenderer';
 
 export interface TrainMapProps {
   trains: Train[];
   stations?: Station[];
+  mapGeometry?: MapVectorData | null;
+  mapGeometries?: Partial<Record<MapQuality, MapVectorData>>;
+  onRequestMapQuality?: (quality: MapQuality) => void;
   showStations?: boolean;
   onToggleStations?: () => void;
   selectedId: string | null;
@@ -36,7 +40,7 @@ interface ProjectedStation {
 }
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 18;
+const MAX_ZOOM = 64;
 
 function getStationMinImportance(zoom: number): number {
   return zoom >= 4.0 ? -1 : zoom >= 2.0 ? 1.8 : 2.8;
@@ -52,6 +56,41 @@ export function TrainMap(props: TrainMapProps) {
   const [dragging, setDragging] = createSignal(false);
   const [hoveredTrain, setHoveredTrain] = createSignal<Train | null>(null);
   const [hoveredStation, setHoveredStation] = createSignal<Station | null>(null);
+  const [fallbackTick, setFallbackTick] = createSignal(0);
+
+  const desiredQuality = createMemo<MapQuality>(() => {
+    const z = zoom();
+    if (z < 3) return 'low';
+    if (z < 9) return 'medium';
+    return 'high';
+  });
+
+  createEffect(
+    () => desiredQuality(),
+    (q) => {
+      props.onRequestMapQuality?.(q);
+    },
+  );
+
+  const activeMapGeometry = createMemo<MapVectorData | null>(() => {
+    const map = props.mapGeometries;
+    if (map) {
+      return (
+        map[desiredQuality()] ??
+        map.high ??
+        map.medium ??
+        map.low ??
+        props.mapGeometry ??
+        null
+      );
+    }
+    return props.mapGeometry ?? null;
+  });
+
+  const compiledMap = createMemo(() => {
+    const g = activeMapGeometry();
+    return g ? getCompiledMapGeometry(g) : null;
+  });
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let dragStart = { x: 0, y: 0, panX: 0, panY: 0, moved: false };
@@ -147,11 +186,13 @@ export function TrainMap(props: TrainMapProps) {
     },
   );
 
-  // Redraw canvas whenever stations, trains, camera, selection, hover, or size changes
+  // Redraw canvas whenever map geometry, stations, trains, camera, selection, hover, or size changes
   createEffect(
     () => ({
       items: projectedTrains(),
       stationItems: projectedStations(),
+      compiledMap: compiledMap(),
+      fallbackTick: fallbackTick(),
       showStations: props.showStations ?? true,
       cam: layout(),
       p: pan(),
@@ -183,6 +224,21 @@ export function TrainMap(props: TrainMapProps) {
 
         const { scale, offsetX, offsetY } = state.cam;
         const { x: panX, y: panY } = state.p;
+
+        // 0. Draw map background (backdrop, country outline, rail layers, graticule, cities)
+        drawMapBackground({
+          ctx,
+          width,
+          height,
+          scale,
+          offsetX,
+          offsetY,
+          panX,
+          panY,
+          zoom: state.z,
+          compiledMap: state.compiledMap,
+          onFallbackImageLoad: () => setFallbackTick((n) => n + 1),
+        });
 
         // 1. Draw stations (underneath trains)
         if (state.showStations && state.stationItems.length > 0) {
@@ -497,32 +553,13 @@ export function TrainMap(props: TrainMapProps) {
     }
   };
 
-  const svgTransform = createMemo(() => {
-    const cam = layout();
-    const p = pan();
-    const tx = cam.offsetX - p.x * cam.scale;
-    const ty = cam.offsetY - p.y * cam.scale;
-    return `translate3d(${tx}px, ${ty}px, 0) scale(${cam.scale})`;
-  });
-
   return (
     <div
       ref={containerRef}
       class="relative h-full w-full overflow-hidden select-none"
       style={{ 'background-color': THEME.ui.bgPrimary }}
     >
-      {/* GPU-composited Czech Republic background layer */}
-      <svg
-        width={MAP_WIDTH}
-        height={MAP_HEIGHT}
-        viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
-        class="pointer-events-none absolute top-0 left-0 origin-top-left will-change-transform"
-        style={{ transform: svgTransform() }}
-      >
-        <MapBackground zoom={zoom()} />
-      </svg>
-
-      {/* High-FPS Canvas overlay for stations, train markers & interaction */}
+      {/* Unified high-FPS Canvas for map geometry, stations, train markers & interaction */}
       <canvas
         ref={canvasRef}
         class={[

@@ -2,6 +2,7 @@ mod config;
 mod decoder;
 mod fetcher;
 mod hub;
+mod map_geometry;
 mod models;
 mod ws;
 mod frontend;
@@ -25,6 +26,7 @@ async fn main() -> Result<(), rocket::Error> {
         .mount("/", routes![
             ws::health,
             ws::stations,
+            ws::ws_channel,
             ws::ws_trains,
             frontend::index,
             frontend::assets

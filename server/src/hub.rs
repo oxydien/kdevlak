@@ -1,5 +1,9 @@
 use crate::config::AppConfig;
 use crate::fetcher::TrainFetcher;
+use crate::map_geometry::build_map_vector_data;
+use crate::models::{MapQuality, WsServerMessage};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -11,9 +15,12 @@ pub struct TrainHub {
     active_clients: AtomicUsize,
     notify_wake: Notify,
     latest_payload: RwLock<Option<(Vec<u8>, Instant)>>,
-    stations_cache: RwLock<Option<(Vec<u8>, Instant)>>,
+    stations_cache: RwLock<Option<(Vec<u8>, Vec<u8>, Instant)>>,
+    map_geometry_cache: RwLock<HashMap<MapQuality, Vec<u8>>>,
     tx: broadcast::Sender<Vec<u8>>,
     fetch_interval: Duration,
+    map_geojson_path: Option<String>,
+    rails_geojson_path: Option<String>,
     fetcher: TrainFetcher,
 }
 
@@ -32,13 +39,18 @@ impl TrainHub {
     pub fn new(config: AppConfig) -> Arc<Self> {
         let (tx, _) = broadcast::channel(16);
         let fetch_interval = config.fetch_interval;
+        let map_geojson_path = config.map_geojson_path.clone();
+        let rails_geojson_path = config.rails_geojson_path.clone();
         Arc::new(Self {
             active_clients: AtomicUsize::new(0),
             notify_wake: Notify::new(),
             latest_payload: RwLock::new(None),
             stations_cache: RwLock::new(None),
+            map_geometry_cache: RwLock::new(HashMap::new()),
             tx,
             fetch_interval,
+            map_geojson_path,
+            rails_geojson_path,
             fetcher: TrainFetcher::new(config),
         })
     }
@@ -65,26 +77,73 @@ impl TrainHub {
             .map(|(bytes, _)| bytes.clone())
     }
 
-    /// Returns cached station MessagePack bytes (refreshed at most once per hour).
-    pub async fn get_stations_bytes(&self) -> Result<Vec<u8>, String> {
+    async fn fetch_and_cache_stations(&self) -> Result<(Vec<u8>, Vec<u8>), String> {
         {
             let guard = self.stations_cache.read().await;
-            if let Some((bytes, fetched_at)) = guard.as_ref()
+            if let Some((raw_bytes, ws_bytes, fetched_at)) = guard.as_ref()
                 && fetched_at.elapsed() < STATIONS_CACHE_TTL
             {
-                return Ok(bytes.clone());
+                return Ok((raw_bytes.clone(), ws_bytes.clone()));
             }
         }
 
         let snapshot = self.fetcher.fetch_stations_snapshot().await;
-        let packed = rmp_serde::to_vec(&snapshot)
+        let raw_packed = rmp_serde::to_vec(&snapshot)
             .map_err(|e| format!("Failed to encode stations MessagePack: {e}"))?;
+        let has_error = snapshot.error.is_some();
+        let ws_packed = rmp_serde::to_vec(&WsServerMessage::Stations(snapshot))
+            .map_err(|e| format!("Failed to encode stations WS MessagePack: {e}"))?;
 
-        if snapshot.error.is_none() {
-            *self.stations_cache.write().await = Some((packed.clone(), Instant::now()));
+        if !has_error {
+            *self.stations_cache.write().await =
+                Some((raw_packed.clone(), ws_packed.clone(), Instant::now()));
         }
 
-        Ok(packed)
+        Ok((raw_packed, ws_packed))
+    }
+
+    /// Returns cached station MessagePack bytes (refreshed at most once per hour).
+    pub async fn get_stations_bytes(&self) -> Result<Vec<u8>, String> {
+        self.fetch_and_cache_stations().await.map(|(raw, _)| raw)
+    }
+
+    /// Returns cached station `WsServerMessage::Stations` MessagePack bytes.
+    pub async fn get_stations_ws_bytes(&self) -> Result<Vec<u8>, String> {
+        self.fetch_and_cache_stations().await.map(|(_, ws)| ws)
+    }
+
+    /// Returns cached `WsServerMessage::MapGeometry` MessagePack bytes built from GeoJSON for `quality`.
+    pub async fn get_map_geometry_ws_bytes(&self, quality: MapQuality) -> Result<Vec<u8>, String> {
+        {
+            let guard = self.map_geometry_cache.read().await;
+            if let Some(bytes) = guard.get(&quality) {
+                return Ok(bytes.clone());
+            }
+        }
+
+        let country_path = self
+            .map_geojson_path
+            .clone()
+            .ok_or_else(|| "Country GeoJSON path not configured".to_string())?;
+        let rails_path = self
+            .rails_geojson_path
+            .clone()
+            .ok_or_else(|| "Rails GeoJSON path not configured".to_string())?;
+
+        let data = tokio::task::spawn_blocking(move || {
+            build_map_vector_data(Path::new(&country_path), Path::new(&rails_path), quality)
+        })
+        .await
+        .map_err(|e| format!("Map geometry task panicked: {e}"))??;
+
+        let ws_packed = rmp_serde::to_vec(&WsServerMessage::MapGeometry(data))
+            .map_err(|e| format!("Failed to encode map geometry WS MessagePack: {e}"))?;
+
+        self.map_geometry_cache
+            .write()
+            .await
+            .insert(quality, ws_packed.clone());
+        Ok(ws_packed)
     }
 
     pub async fn run_fetch_loop(self: Arc<Self>) {
@@ -117,11 +176,12 @@ impl TrainHub {
             }
 
             let snapshot = self.fetcher.fetch_snapshot().await;
-            match rmp_serde::to_vec(&snapshot) {
+            let count = snapshot.count;
+            match rmp_serde::to_vec(&WsServerMessage::Trains(snapshot)) {
                 Ok(packed) => {
                     println!(
                         "[hub] Pushed {} trains ({} bytes msgpack) to {} client(s)",
-                        snapshot.count,
+                        count,
                         packed.len(),
                         self.client_count()
                     );

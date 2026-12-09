@@ -1,4 +1,5 @@
 use std::env;
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -7,7 +8,21 @@ pub struct AppConfig {
     pub base_url: Option<String>,
     pub fallback_file: Option<String>,
     pub stations_fallback_file: Option<String>,
+    pub map_geojson_path: Option<String>,
+    pub rails_geojson_path: Option<String>,
     pub fetch_interval: Duration,
+}
+
+fn resolve_data_path(env_key: &str, default_rel: &str) -> Option<String> {
+    if let Some(val) = env::var(env_key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(val);
+    }
+    let candidates = [default_rel.to_string(), format!("../{default_rel}")];
+    candidates.into_iter().find(|p| Path::new(p).is_file())
 }
 
 impl AppConfig {
@@ -38,11 +53,17 @@ impl AppConfig {
             .filter(|&n| n >= 1)
             .unwrap_or(30);
 
+        let map_geojson_path = resolve_data_path("MAP_GEOJSON_PATH", "helper/data/czech-map.geojson");
+        let rails_geojson_path =
+            resolve_data_path("RAILS_GEOJSON_PATH", "helper/data/czech-tracks.geojson");
+
         Self {
             frontend_path,
             base_url,
             fallback_file,
             stations_fallback_file,
+            map_geojson_path,
+            rails_geojson_path,
             fetch_interval: Duration::from_secs(fetch_interval_secs),
         }
     }

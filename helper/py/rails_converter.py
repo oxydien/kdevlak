@@ -23,8 +23,8 @@ czech-tracks.geojson search query:
 	out geom;
 """
 
-RAILS_INPUT = "../maps/czech-tracks.geojson"
-COUNTRY_INPUT = "../maps/czech-map.geojson"
+RAILS_INPUT = "../data/czech-tracks.geojson"
+COUNTRY_INPUT = "../data/czech-map.geojson"
 RAILS_OUTPUT = "rails.svg"
 OUTLINE_OUTPUT = "outline.svg"
 

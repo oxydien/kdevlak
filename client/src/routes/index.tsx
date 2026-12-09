@@ -6,7 +6,6 @@ import { TrainMap } from '../components/TrainMap';
 import { TrainSidebar } from '../components/TrainSidebar';
 import { THEME } from '../config/theme';
 import { AVAILABLE_LOCALES, getLocale, setLocale, t, type TranslationDict } from '../i18n';
-import { fetchStations } from '../services/stationsApi';
 import { createTrainSocket } from '../services/trainSocket';
 import type { Station } from '../types/station';
 import {
@@ -27,7 +26,7 @@ const FILTERS: { id: TrainFilter; labelKey: keyof TranslationDict }[] = [
 ];
 
 export default function Home() {
-  const socket = createTrainSocket();
+  const { state: socket, send: sendWs, requestMapQuality } = createTrainSocket();
 
   const [search, setSearch] = createSignal('');
   const [filter, setFilter] = createSignal<TrainFilter>('all');
@@ -36,7 +35,6 @@ export default function Home() {
   const [mobileView, setMobileView] = createSignal<'map' | 'list'>('map');
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
   const [showStations, setShowStations] = createSignal(true);
-  const [stations, setStations] = createSignal<Station[]>([]);
   const [flashing, setFlashing] = createSignal(false);
   const [aboutOpen, setAboutOpen] = createSignal(false);
   const [focusRequest, setFocusRequest] = createSignal<{
@@ -54,27 +52,16 @@ export default function Home() {
     }
   };
 
-  // Load stations once on mount, then refresh once per hour
+  // Stations are pushed initially over WebSocket; refresh once per hour via WS request
   onSettled(() => {
     if (typeof window !== 'undefined' && !window.localStorage.getItem(INTRO_STORAGE_KEY)) {
       setAboutOpen(true);
     }
 
-    let active = true;
-    const loadStations = async () => {
-      try {
-        const snap = await fetchStations();
-        if (active && snap.stations.length > 0) {
-          setStations(snap.stations);
-        }
-      } catch {
-        // Non-fatal: map works without station overlay
-      }
-    };
-    void loadStations();
-    const timer = setInterval(() => void loadStations(), 3_600_000);
+    const timer = setInterval(() => {
+      sendWs({ type: 'get_stations' });
+    }, 3_600_000);
     return () => {
-      active = false;
       clearInterval(timer);
     };
   });
@@ -127,7 +114,7 @@ export default function Home() {
   const selectedStation = createMemo(() => {
     const sr70 = selectedStationSr70();
     if (!sr70) return null;
-    return stations().find((st) => st.sr70 === sr70) ?? null;
+    return socket.stations.find((st) => st.sr70 === sr70) ?? null;
   });
 
   const handleSelectTrain = (train: Train | null) => {
@@ -434,7 +421,10 @@ export default function Home() {
         >
           <TrainMap
             trains={filteredTrains()}
-            stations={stations()}
+            stations={socket.stations}
+            mapGeometry={socket.mapGeometry}
+            mapGeometries={socket.mapGeometries}
+            onRequestMapQuality={requestMapQuality}
             showStations={showStations()}
             onToggleStations={() => setShowStations((v) => !v)}
             selectedId={selectedId()}

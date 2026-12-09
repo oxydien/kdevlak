@@ -1,0 +1,3 @@
+[submodule "trainmap-lib"]
+	path = trainmap-lib
+	url = git@github.com:oxydien/kdevlak_trainmap-lib.git
