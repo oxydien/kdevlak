@@ -1,37 +1,72 @@
 use crate::config::AppConfig;
 use crate::fetcher::TrainFetcher;
+use crate::ipws_service::IpwsService;
 use crate::map_geometry::build_map_vector_data;
-use crate::models::{MapQuality, WsServerMessage};
-use std::collections::HashMap;
+use crate::models::{MapQuality, Train, TrainDelta, WsServerMessage};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, RwLock, broadcast};
+use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 
 const STATIONS_CACHE_TTL: Duration = Duration::from_secs(3600);
+const TRACKED_TRAIN_TTL: Duration = Duration::from_secs(15);
+const TRACKED_STATION_TTL: Duration = Duration::from_secs(30);
+
+pub type ClientId = u64;
+
+struct TrackedTrainEntry {
+    subscribers: HashSet<ClientId>,
+    train_type: String,
+    train_number: String,
+    latest: Option<(Vec<u8>, Instant)>,
+}
+
+struct TrackedStationEntry {
+    subscribers: HashSet<ClientId>,
+    name: String,
+    latest: Option<(Vec<u8>, Instant)>,
+}
 
 pub struct TrainHub {
+    next_client_id: AtomicU64,
     active_clients: AtomicUsize,
+    clients: RwLock<HashMap<ClientId, mpsc::Sender<Vec<u8>>>>,
     notify_wake: Notify,
+    tracking_wake: Notify,
     latest_payload: RwLock<Option<(Vec<u8>, Instant)>>,
+    previous_trains: RwLock<HashMap<String, Train>>,
     stations_cache: RwLock<Option<(Vec<u8>, Vec<u8>, Instant)>>,
     map_geometry_cache: RwLock<HashMap<MapQuality, Vec<u8>>>,
+    tracked_trains: RwLock<HashMap<String, TrackedTrainEntry>>,
+    tracked_stations: RwLock<HashMap<String, TrackedStationEntry>>,
     tx: broadcast::Sender<Vec<u8>>,
     fetch_interval: Duration,
     map_geojson_path: Option<String>,
     rails_geojson_path: Option<String>,
     fetcher: TrainFetcher,
+    ipws: IpwsService,
 }
 
 pub struct ClientGuard {
+    client_id: ClientId,
     hub: Arc<TrainHub>,
 }
 
 impl Drop for ClientGuard {
     fn drop(&mut self) {
         let prev = self.hub.active_clients.fetch_sub(1, Ordering::SeqCst);
-        println!("[hub] Client disconnected (active: {})", prev.saturating_sub(1));
+        let hub = Arc::clone(&self.hub);
+        let client_id = self.client_id;
+        tokio::spawn(async move {
+            hub.unregister_client(client_id).await;
+        });
+        println!(
+            "[hub] Client {} disconnected (active: {})",
+            self.client_id,
+            prev.saturating_sub(1)
+        );
     }
 }
 
@@ -42,16 +77,23 @@ impl TrainHub {
         let map_geojson_path = config.map_geojson_path.clone();
         let rails_geojson_path = config.rails_geojson_path.clone();
         Arc::new(Self {
+            next_client_id: AtomicU64::new(1),
             active_clients: AtomicUsize::new(0),
+            clients: RwLock::new(HashMap::new()),
             notify_wake: Notify::new(),
+            tracking_wake: Notify::new(),
             latest_payload: RwLock::new(None),
+            previous_trains: RwLock::new(HashMap::new()),
             stations_cache: RwLock::new(None),
             map_geometry_cache: RwLock::new(HashMap::new()),
+            tracked_trains: RwLock::new(HashMap::new()),
+            tracked_stations: RwLock::new(HashMap::new()),
             tx,
             fetch_interval,
             map_geojson_path,
             rails_geojson_path,
             fetcher: TrainFetcher::new(config),
+            ipws: IpwsService::new(),
         })
     }
 
@@ -59,14 +101,130 @@ impl TrainHub {
         self.active_clients.load(Ordering::SeqCst)
     }
 
-    pub fn register_client(self: &Arc<Self>) -> (ClientGuard, broadcast::Receiver<Vec<u8>>) {
+    pub async fn register_client(
+        self: &Arc<Self>,
+    ) -> (
+        ClientId,
+        ClientGuard,
+        broadcast::Receiver<Vec<u8>>,
+        mpsc::Receiver<Vec<u8>>,
+    ) {
+        let client_id = self.next_client_id.fetch_add(1, Ordering::SeqCst);
+        let (targeted_tx, targeted_rx) = mpsc::channel(32);
+        self.clients.write().await.insert(client_id, targeted_tx);
+
         let prev = self.active_clients.fetch_add(1, Ordering::SeqCst);
-        println!("[hub] Client connected (active: {})", prev + 1);
+        println!("[hub] Client {client_id} connected (active: {})", prev + 1);
         if prev == 0 {
             self.notify_wake.notify_one();
         }
         let rx = self.tx.subscribe();
-        (ClientGuard { hub: Arc::clone(self) }, rx)
+        (
+            client_id,
+            ClientGuard {
+                client_id,
+                hub: Arc::clone(self),
+            },
+            rx,
+            targeted_rx,
+        )
+    }
+
+    async fn unregister_client(&self, client_id: ClientId) {
+        self.clients.write().await.remove(&client_id);
+
+        {
+            let mut tt = self.tracked_trains.write().await;
+            tt.retain(|_, entry| {
+                entry.subscribers.remove(&client_id);
+                !entry.subscribers.is_empty()
+            });
+        }
+
+        {
+            let mut ts = self.tracked_stations.write().await;
+            ts.retain(|_, entry| {
+                entry.subscribers.remove(&client_id);
+                !entry.subscribers.is_empty()
+            });
+        }
+    }
+
+    pub async fn subscribe_train(
+        &self,
+        client_id: ClientId,
+        train_id: String,
+        train_type: String,
+        train_number: String,
+    ) {
+        let cached = {
+            let mut tt = self.tracked_trains.write().await;
+            let entry = tt.entry(train_id.clone()).or_insert_with(|| TrackedTrainEntry {
+                subscribers: HashSet::new(),
+                train_type,
+                train_number,
+                latest: None,
+            });
+            entry.subscribers.insert(client_id);
+            entry
+                .latest
+                .as_ref()
+                .filter(|(_, t)| t.elapsed() < TRACKED_TRAIN_TTL)
+                .map(|(b, _)| b.clone())
+        };
+
+        if let Some(bytes) = cached {
+            if let Some(tx) = self.clients.read().await.get(&client_id) {
+                let _ = tx.try_send(bytes);
+            }
+        } else {
+            self.tracking_wake.notify_one();
+        }
+    }
+
+    pub async fn unsubscribe_train(&self, client_id: ClientId, train_id: &str) {
+        let mut tt = self.tracked_trains.write().await;
+        if let Some(entry) = tt.get_mut(train_id) {
+            entry.subscribers.remove(&client_id);
+            if entry.subscribers.is_empty() {
+                tt.remove(train_id);
+            }
+        }
+    }
+
+    pub async fn subscribe_station(&self, client_id: ClientId, sr70: String, name: String) {
+        let cached = {
+            let mut ts = self.tracked_stations.write().await;
+            let entry = ts.entry(sr70.clone()).or_insert_with(|| TrackedStationEntry {
+                subscribers: HashSet::new(),
+                name,
+                latest: None,
+            });
+            entry.subscribers.insert(client_id);
+            entry
+                .latest
+                .as_ref()
+                .filter(|(_, t)| t.elapsed() < TRACKED_STATION_TTL)
+                .map(|(b, _)| b.clone())
+        };
+
+        if let Some(bytes) = cached {
+            if let Some(tx) = self.clients.read().await.get(&client_id) {
+                let _ = tx.try_send(bytes);
+            }
+        } else {
+            self.tracking_wake.notify_one();
+        }
+    }
+
+    pub async fn unsubscribe_station(&self, client_id: ClientId, sr70: &str) {
+        let mut ts = self.tracked_stations.write().await;
+        if let Some(entry) = ts.get_mut(sr70) {
+            entry.subscribers.remove(&client_id);
+            if entry.subscribers.is_empty() {
+                ts.remove(sr70);
+            }
+        }
     }
 
     pub async fn latest_bytes(&self) -> Option<Vec<u8>> {
@@ -147,15 +305,12 @@ impl TrainHub {
     }
 
     pub async fn run_fetch_loop(self: Arc<Self>) {
-
         loop {
             if self.client_count() == 0 {
                 self.notify_wake.notified().await;
                 continue;
             }
 
-            // If we have a recent snapshot (newer than fetch_interval), wait the remaining time
-            // before fetching again, unless no snapshot exists yet.
             let wait_before_fetch = {
                 let guard = self.latest_payload.read().await;
                 guard.as_ref().and_then(|(_, fetched_at)| {
@@ -177,16 +332,64 @@ impl TrainHub {
 
             let snapshot = self.fetcher.fetch_snapshot().await;
             let count = snapshot.count;
+
+            let (delta_msg, changed_count, removed_count) = {
+                let mut prev_map = self.previous_trains.write().await;
+                let had_prev = !prev_map.is_empty();
+
+                let mut new_map = HashMap::with_capacity(snapshot.trains.len());
+                let mut upserted = Vec::new();
+                for t in &snapshot.trains {
+                    let changed = prev_map.get(&t.id).is_none_or(|old| old != t);
+                    if changed {
+                        upserted.push(t.clone());
+                    }
+                    new_map.insert(t.id.clone(), t.clone());
+                }
+
+                let removed_ids: Vec<String> = prev_map
+                    .keys()
+                    .filter(|id| !new_map.contains_key(*id))
+                    .cloned()
+                    .collect();
+
+                let upserted_len = upserted.len();
+                let removed_len = removed_ids.len();
+
+                let msg = if had_prev {
+                    Some(WsServerMessage::TrainsDelta(TrainDelta {
+                        timestamp: snapshot.timestamp.clone(),
+                        fetched_at_ms: snapshot.fetched_at_ms,
+                        upserted,
+                        removed_ids,
+                        error: snapshot.error.clone(),
+                    }))
+                } else {
+                    None
+                };
+
+                *prev_map = new_map;
+                (msg, upserted_len, removed_len)
+            };
+
             match rmp_serde::to_vec(&WsServerMessage::Trains(snapshot)) {
-                Ok(packed) => {
+                Ok(full_packed) => {
+                    *self.latest_payload.write().await = Some((full_packed.clone(), Instant::now()));
+
+                    let broadcast_bytes = match delta_msg {
+                        Some(delta) => rmp_serde::to_vec(&delta).unwrap_or(full_packed),
+                        None => full_packed,
+                    };
+
                     println!(
-                        "[hub] Pushed {} trains ({} bytes msgpack) to {} client(s)",
+                        "[hub] Pushed delta (+{} / -{} of {} trains, {} bytes) to {} client(s)",
+                        changed_count,
+                        removed_count,
                         count,
-                        packed.len(),
+                        broadcast_bytes.len(),
                         self.client_count()
                     );
-                    *self.latest_payload.write().await = Some((packed.clone(), Instant::now()));
-                    let _ = self.tx.send(packed);
+                    let _ = self.tx.send(broadcast_bytes);
                 }
                 Err(err) => {
                     eprintln!("[hub] Failed to encode MessagePack snapshot: {err}");
@@ -194,6 +397,87 @@ impl TrainHub {
             }
 
             tokio::time::sleep(self.fetch_interval).await;
+        }
+    }
+
+    /// Periodically refreshes tracked trains & stations via TrainMapLib (once per unique object).
+    pub async fn run_tracking_loop(self: Arc<Self>) {
+        loop {
+            let trains_to_fetch: Vec<(String, String, String)> = {
+                let tt = self.tracked_trains.read().await;
+                tt.iter()
+                    .filter(|(_, e)| {
+                        !e.subscribers.is_empty()
+                            && e.latest
+                                .as_ref()
+                                .is_none_or(|(_, t)| t.elapsed() >= TRACKED_TRAIN_TTL)
+                    })
+                    .map(|(id, e)| (id.clone(), e.train_type.clone(), e.train_number.clone()))
+                    .collect()
+            };
+
+            for (train_id, train_type, train_number) in trains_to_fetch {
+                let detail = self
+                    .ipws
+                    .fetch_train_detail(train_id.clone(), train_type, train_number)
+                    .await;
+                if let Ok(packed) = rmp_serde::to_vec(&WsServerMessage::TrackedTrain(detail)) {
+                    let subs: Vec<ClientId> = {
+                        let mut tt = self.tracked_trains.write().await;
+                        if let Some(entry) = tt.get_mut(&train_id) {
+                            entry.latest = Some((packed.clone(), Instant::now()));
+                            entry.subscribers.iter().copied().collect()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    let clients = self.clients.read().await;
+                    for cid in subs {
+                        if let Some(tx) = clients.get(&cid) {
+                            let _ = tx.try_send(packed.clone());
+                        }
+                    }
+                }
+            }
+
+            let stations_to_fetch: Vec<(String, String)> = {
+                let ts = self.tracked_stations.read().await;
+                ts.iter()
+                    .filter(|(_, e)| {
+                        !e.subscribers.is_empty()
+                            && e.latest
+                                .as_ref()
+                                .is_none_or(|(_, t)| t.elapsed() >= TRACKED_STATION_TTL)
+                    })
+                    .map(|(sr70, e)| (sr70.clone(), e.name.clone()))
+                    .collect()
+            };
+
+            for (sr70, name) in stations_to_fetch {
+                let board = self.ipws.fetch_station_board(sr70.clone(), name).await;
+                if let Ok(packed) = rmp_serde::to_vec(&WsServerMessage::StationBoard(board)) {
+                    let subs: Vec<ClientId> = {
+                        let mut ts = self.tracked_stations.write().await;
+                        if let Some(entry) = ts.get_mut(&sr70) {
+                            entry.latest = Some((packed.clone(), Instant::now()));
+                            entry.subscribers.iter().copied().collect()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    let clients = self.clients.read().await;
+                    for cid in subs {
+                        if let Some(tx) = clients.get(&cid) {
+                            let _ = tx.try_send(packed.clone());
+                        }
+                    }
+                }
+            }
+
+            tokio::select! {
+                _ = self.tracking_wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     }
 }

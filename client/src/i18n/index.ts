@@ -1,7 +1,8 @@
-import { createSignal } from 'solid-js';
+import {Component, createSignal} from 'solid-js';
 import { csCz } from './cs-cz';
 import { enUs } from './en-us';
 import type { Locale, TranslationDict } from './types';
+import {JSX} from "@solidjs/web";
 
 export type { Locale, TranslationDict };
 
@@ -50,4 +51,38 @@ export function t<K extends keyof TranslationDict>(
     }
   }
   return text;
+}
+
+type ComponentParam = Component<Record<string, unknown>> | JSX.Element;
+
+function renderParam(param: ComponentParam): JSX.Element {
+  if (typeof param === "function") {
+    return (param as Component<Record<string, unknown>>)({});
+  }
+  return param;
+}
+
+export function tc<K extends keyof TranslationDict>(
+  key: K,
+  params?: Record<string, ComponentParam>,
+): JSX.Element {
+  const dict = DICTS[locale()];
+  const template: string = dict[key];
+
+  if (!params) {
+    return template;
+  }
+
+  const parts = template.split(/(\{[^}]+\})/g);
+
+  return parts.map((part) => {
+    const match = /^\{([^}]+)\}$/.exec(part);
+    if (!match)
+      return part;
+
+    const tokenKey = match[1];
+    if (Object.prototype.hasOwnProperty.call(params, tokenKey))
+      return renderParam(params[tokenKey]);
+    return part;
+  });
 }

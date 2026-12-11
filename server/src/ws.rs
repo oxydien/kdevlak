@@ -42,7 +42,11 @@ fn encode_ws_error(request_id: Option<String>, message: String) -> Option<Vec<u8
     .ok()
 }
 
-async fn handle_client_request(hub: &TrainHub, req: WsClientRequest) -> Option<Vec<u8>> {
+async fn handle_client_request(
+    hub: &TrainHub,
+    client_id: u64,
+    req: WsClientRequest,
+) -> Option<Vec<u8>> {
     match req {
         WsClientRequest::GetTrains { request_id } => match hub.latest_bytes().await {
             Some(bytes) => Some(bytes),
@@ -57,12 +61,33 @@ async fn handle_client_request(hub: &TrainHub, req: WsClientRequest) -> Option<V
             quality,
         } => {
             match hub
-                .get_map_geometry_ws_bytes(quality.unwrap_or_default())
+                .get_map_geometry_ws_bytes(quality.unwrap_or(crate::models::MapQuality::High))
                 .await
             {
                 Ok(bytes) => Some(bytes),
                 Err(err) => encode_ws_error(request_id, err),
             }
+        }
+        WsClientRequest::TrackTrain {
+            id,
+            train_type,
+            train_number,
+        } => {
+            hub.subscribe_train(client_id, id, train_type, train_number)
+                .await;
+            None
+        }
+        WsClientRequest::UntrackTrain { id } => {
+            hub.unsubscribe_train(client_id, &id).await;
+            None
+        }
+        WsClientRequest::OpenStation { sr70, name } => {
+            hub.subscribe_station(client_id, sr70, name).await;
+            None
+        }
+        WsClientRequest::CloseStation { sr70 } => {
+            hub.unsubscribe_station(client_id, &sr70).await;
+            None
         }
         WsClientRequest::Ping { id } => rmp_serde::to_vec(&WsServerMessage::Pong { id }).ok(),
     }
@@ -71,7 +96,7 @@ async fn handle_client_request(hub: &TrainHub, req: WsClientRequest) -> Option<V
 fn ws_stream_channel(ws: WebSocket, hub: Arc<TrainHub>) -> rocket_ws::Channel<'static> {
     ws.channel(move |mut stream| {
         Box::pin(async move {
-            let (_guard, mut rx) = hub.register_client();
+            let (client_id, _guard, mut rx, mut targeted_rx) = hub.register_client().await;
 
             if let Some(initial) = hub.latest_bytes().await {
                 if stream.send(Message::Binary(initial)).await.is_err() {
@@ -106,6 +131,16 @@ fn ws_stream_channel(ws: WebSocket, hub: Arc<TrainHub>) -> rocket_ws::Channel<'s
                             Err(RecvError::Closed) => break,
                         }
                     }
+                    targeted = targeted_rx.recv() => {
+                        match targeted {
+                            Some(bytes) => {
+                                if stream.send(Message::Binary(bytes)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
                     incoming = stream.next() => {
                         match incoming {
                             Some(Ok(Message::Close(_))) | None => break,
@@ -116,7 +151,7 @@ fn ws_stream_channel(ws: WebSocket, hub: Arc<TrainHub>) -> rocket_ws::Channel<'s
                             }
                             Some(Ok(Message::Binary(bytes))) => {
                                 let reply = match rmp_serde::from_slice::<WsClientRequest>(&bytes) {
-                                    Ok(req) => handle_client_request(&hub, req).await,
+                                    Ok(req) => handle_client_request(&hub, client_id, req).await,
                                     Err(err) => encode_ws_error(None, format!("Invalid MessagePack request: {err}")),
                                 };
                                 if let Some(payload) = reply {
@@ -127,7 +162,7 @@ fn ws_stream_channel(ws: WebSocket, hub: Arc<TrainHub>) -> rocket_ws::Channel<'s
                             }
                             Some(Ok(Message::Text(text))) => {
                                 let reply = match serde_json::from_str::<WsClientRequest>(&text) {
-                                    Ok(req) => handle_client_request(&hub, req).await,
+                                    Ok(req) => handle_client_request(&hub, client_id, req).await,
                                     Err(err) => encode_ws_error(None, format!("Invalid JSON request: {err}")),
                                 };
                                 if let Some(payload) = reply {

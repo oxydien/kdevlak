@@ -2,6 +2,12 @@ import { decode, encode } from '@msgpack/msgpack';
 import { createStore, onSettled } from 'solid-js';
 import type { MapQuality, MapVectorData, RailLayer } from '../types/map';
 import type { Station } from '../types/station';
+import type {
+  BoardEntry,
+  StationBoardData,
+  TrackedStop,
+  TrackedTrainDetail,
+} from '../types/tracking';
 import type { ConnectionState, Train, TrainSnapshot } from '../types/train';
 import { decodeStationSnapshot } from './stationsApi';
 
@@ -16,12 +22,19 @@ export interface TrainSocketState {
   stationsFetchedAtMs: number;
   lastMessageSeq: number;
   error: string | null;
+  trackedIds: string[];
+  trackedDetails: Record<string, TrackedTrainDetail>;
+  stationBoards: Record<string, StationBoardData>;
 }
 
 export type WsClientRequest =
   | { type: 'get_trains'; request_id?: string }
   | { type: 'get_stations'; request_id?: string }
   | { type: 'get_map_geometry'; request_id?: string; quality?: MapQuality }
+  | { type: 'track_train'; id: string; train_type: string; train_number: string }
+  | { type: 'untrack_train'; id: string }
+  | { type: 'open_station'; sr70: string; name: string }
+  | { type: 'close_station'; sr70: string }
   | { type: 'ping'; id?: string };
 
 interface WsServerEnvelope {
@@ -165,6 +178,91 @@ function decodeMapVectorData(raw: unknown): MapVectorData {
   };
 }
 
+function decodeTrackedDetail(raw: unknown): TrackedTrainDetail {
+  const row = raw as [
+    string,
+    number,
+    number | null,
+    number | null,
+    string | null,
+    string | null,
+    number | null,
+    [number | null, string, number | null, number | null, string | null][],
+    string[],
+    string | null,
+  ];
+  const stops: TrackedStop[] = Array.isArray(row[7])
+    ? row[7].map((s) => ({
+        key: s[0],
+        name: s[1],
+        arrival_ms: s[2],
+        departure_ms: s[3],
+        stand: s[4],
+      }))
+    : [];
+  return {
+    id: row[0],
+    fetched_at_ms: row[1],
+    occupancy: row[2],
+    delay_min: row[3],
+    delay_message: row[4],
+    location: row[5],
+    next_station: row[6],
+    stops,
+    remarks: Array.isArray(row[8]) ? row[8] : [],
+    error: row[9] ?? null,
+  };
+}
+
+function decodeBoardEntry(
+  row: [
+    string,
+    string,
+    string | null,
+    number | null,
+    string,
+    string[],
+    string | null,
+    string | null,
+    string | null,
+    number | null,
+    string | null,
+  ],
+): BoardEntry {
+  return {
+    train_type: row[0],
+    train_number: row[1],
+    line: row[2],
+    time_ms: row[3],
+    destination: row[4],
+    direction: Array.isArray(row[5]) ? row[5] : [],
+    stand: row[6],
+    track: row[7],
+    carrier: row[8],
+    delay_min: row[9],
+    delay_message: row[10],
+  };
+}
+
+function decodeStationBoard(raw: unknown): StationBoardData {
+  const row = raw as [
+    string,
+    string,
+    number,
+    Parameters<typeof decodeBoardEntry>[0][],
+    Parameters<typeof decodeBoardEntry>[0][],
+    string | null,
+  ];
+  return {
+    sr70: row[0],
+    name: row[1],
+    fetched_at_ms: row[2],
+    departures: Array.isArray(row[3]) ? row[3].map(decodeBoardEntry) : [],
+    arrivals: Array.isArray(row[4]) ? row[4].map(decodeBoardEntry) : [],
+    error: row[5] ?? null,
+  };
+}
+
 function defaultWsUrl(): string {
   const custom = import.meta.env.VITE_WS_URL as string | undefined;
   if (custom) return custom;
@@ -184,10 +282,15 @@ export function createTrainSocket(urlAccessor?: () => string) {
     stationsFetchedAtMs: 0,
     lastMessageSeq: 0,
     error: null,
+    trackedIds: [],
+    trackedDetails: {},
+    stationBoards: {},
   });
 
   let activeWs: WebSocket | null = null;
   const inFlightQualities = new Set<MapQuality>();
+  const trackedTrainMeta = new Map<string, { train_type: string; train_number: string }>();
+  const openStationMeta = new Map<string, string>();
 
   const send = (request: WsClientRequest): boolean => {
     if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
@@ -231,7 +334,18 @@ export function createTrainSocket(urlAccessor?: () => string) {
           s.status = 'connected';
           s.error = null;
         });
-        requestMapQuality('low');
+        requestMapQuality('high');
+        for (const [id, meta] of trackedTrainMeta.entries()) {
+          send({
+            type: 'track_train',
+            id,
+            train_type: meta.train_type,
+            train_number: meta.train_number,
+          });
+        }
+        for (const [sr70, name] of openStationMeta.entries()) {
+          send({ type: 'open_station', sr70, name });
+        }
       };
 
       ws.onmessage = (event) => {
@@ -261,6 +375,57 @@ export function createTrainSocket(urlAccessor?: () => string) {
               s.fetchedAtMs = snapshot.fetched_at_ms;
               s.lastMessageSeq += 1;
               s.error = snapshot.error;
+            });
+          } else if (msgType === 'trains_delta') {
+            const delta = msgData as [
+              string,
+              number,
+              TrainTuple[],
+              string[],
+              string | null,
+            ];
+            const ts = delta[0] ?? '';
+            const fetchedAt = delta[1] ?? Date.now();
+            const upsertedRows = Array.isArray(delta[2]) ? delta[2] : [];
+            const removedIds = new Set(Array.isArray(delta[3]) ? delta[3] : []);
+            const err = delta[4] ?? null;
+
+            const upsertedMap = new Map<string, Train>();
+            for (const row of upsertedRows) {
+              const decoded = decodeTrainTuple(row);
+              upsertedMap.set(decoded.id, decoded);
+            }
+
+            setState((s) => {
+              const next: Train[] = [];
+              for (const existing of s.trains) {
+                if (removedIds.has(existing.id)) continue;
+                const updated = upsertedMap.get(existing.id);
+                if (updated) {
+                  next.push(updated);
+                  upsertedMap.delete(existing.id);
+                } else {
+                  next.push(existing);
+                }
+              }
+              for (const added of upsertedMap.values()) {
+                next.push(added);
+              }
+              s.trains = next;
+              s.timestamp = ts;
+              s.fetchedAtMs = fetchedAt;
+              s.lastMessageSeq += 1;
+              s.error = err;
+            });
+          } else if (msgType === 'tracked_train') {
+            const detail = decodeTrackedDetail(msgData);
+            setState((s) => {
+              s.trackedDetails[detail.id] = detail;
+            });
+          } else if (msgType === 'station_board') {
+            const board = decodeStationBoard(msgData);
+            setState((s) => {
+              s.stationBoards[board.sr70] = board;
             });
           } else if (msgType === 'stations') {
             const snapshot = decodeStationSnapshot(msgData);
@@ -345,5 +510,50 @@ export function createTrainSocket(urlAccessor?: () => string) {
     };
   });
 
-  return { state, send, requestMapQuality };
+  const trackTrain = (train: Train) => {
+    trackedTrainMeta.set(train.id, {
+      train_type: train.train_type,
+      train_number: train.train_number,
+    });
+    setState((s) => {
+      if (!s.trackedIds.includes(train.id)) {
+        s.trackedIds.push(train.id);
+      }
+    });
+    send({
+      type: 'track_train',
+      id: train.id,
+      train_type: train.train_type,
+      train_number: train.train_number,
+    });
+  };
+
+  const untrackTrain = (id: string) => {
+    trackedTrainMeta.delete(id);
+    setState((s) => {
+      s.trackedIds = s.trackedIds.filter((tid) => tid !== id);
+      delete s.trackedDetails[id];
+    });
+    send({ type: 'untrack_train', id });
+  };
+
+  const openStation = (station: Station) => {
+    openStationMeta.set(station.sr70, station.name);
+    send({ type: 'open_station', sr70: station.sr70, name: station.name });
+  };
+
+  const closeStation = (sr70: string) => {
+    openStationMeta.delete(sr70);
+    send({ type: 'close_station', sr70 });
+  };
+
+  return {
+    state,
+    send,
+    requestMapQuality,
+    trackTrain,
+    untrackTrain,
+    openStation,
+    closeStation,
+  };
 }

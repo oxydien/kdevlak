@@ -51,7 +51,7 @@ impl AppConfig {
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&n| n >= 1)
-            .unwrap_or(30);
+            .unwrap_or(15);
 
         let map_geojson_path = resolve_data_path("MAP_GEOJSON_PATH", "helper/data/czech-map.geojson");
         let rails_geojson_path =

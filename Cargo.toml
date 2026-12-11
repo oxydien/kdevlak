@@ -1,0 +1,3 @@
+[workspace]
+members = ["server", "trainmap-lib", "helper"]
+resolver = "2"

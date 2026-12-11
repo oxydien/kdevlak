@@ -33,6 +33,7 @@ export const THEME = {
     delayHeavy: '#eb6f7d',
     nadBus: '#c4a7e7',
     markerStroke: '#0c0d10',
+    markerStrokeTracked: '#f59e0b',
   },
   stations: {
     dot: '#71717a',

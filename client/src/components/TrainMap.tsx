@@ -4,9 +4,11 @@ import { THEME } from '../config/theme';
 import { t } from '../i18n';
 import type { MapQuality, MapVectorData } from '../types/map';
 import type { Station } from '../types/station';
+import type { TrackedTrainDetail } from '../types/tracking';
 import { formatTrainTitle, getTrainColor, type Train } from '../types/train';
 import { MAP_HEIGHT, MAP_WIDTH, projectLonLat } from '../utils/geo';
 import { drawMapBackground, getCompiledMapGeometry } from '../utils/mapRenderer';
+import { buildStationLookup, predictTrainPosition } from '../utils/prediction';
 
 export interface TrainMapProps {
   trains: Train[];
@@ -18,6 +20,8 @@ export interface TrainMapProps {
   onToggleStations?: () => void;
   selectedId: string | null;
   selectedStationSr70?: string | null;
+  trackedIds?: string[];
+  trackedDetails?: Record<string, TrackedTrainDetail>;
   focusRequest: { lat: number; lon: number; seq: number } | null;
   onSelectTrain: (train: Train | null) => void;
   onSelectStation?: (station: Station | null) => void;
@@ -57,32 +61,12 @@ export function TrainMap(props: TrainMapProps) {
   const [hoveredTrain, setHoveredTrain] = createSignal<Train | null>(null);
   const [hoveredStation, setHoveredStation] = createSignal<Station | null>(null);
   const [fallbackTick, setFallbackTick] = createSignal(0);
-
-  const desiredQuality = createMemo<MapQuality>(() => {
-    const z = zoom();
-    if (z < 3) return 'low';
-    if (z < 9) return 'medium';
-    return 'high';
-  });
-
-  createEffect(
-    () => desiredQuality(),
-    (q) => {
-      props.onRequestMapQuality?.(q);
-    },
-  );
+  const [nowMs, setNowMs] = createSignal(Date.now());
 
   const activeMapGeometry = createMemo<MapVectorData | null>(() => {
     const map = props.mapGeometries;
     if (map) {
-      return (
-        map[desiredQuality()] ??
-        map.high ??
-        map.medium ??
-        map.low ??
-        props.mapGeometry ??
-        null
-      );
+      return map.high ?? map.medium ?? map.low ?? props.mapGeometry ?? null;
     }
     return props.mapGeometry ?? null;
   });
@@ -90,6 +74,17 @@ export function TrainMap(props: TrainMapProps) {
   const compiledMap = createMemo(() => {
     const g = activeMapGeometry();
     return g ? getCompiledMapGeometry(g) : null;
+  });
+
+  const stationLookup = createMemo(() => buildStationLookup(props.stations ?? []));
+
+  onSettled(() => {
+    const timer = setInterval(() => {
+      if ((props.trackedIds?.length ?? 0) > 0) {
+        setNowMs(Date.now());
+      }
+    }, 1000);
+    return () => clearInterval(timer);
   });
 
   const activePointers = new Map<number, { x: number; y: number }>();
@@ -198,8 +193,12 @@ export function TrainMap(props: TrainMapProps) {
       p: pan(),
       z: zoom(),
       s: size(),
+      isDragging: dragging(),
       selectedId: props.selectedId,
       selectedStationSr70: props.selectedStationSr70 ?? null,
+      trackedIds: props.trackedIds ?? [],
+      trackedDetails: props.trackedDetails ?? {},
+      nowMs: nowMs(),
       hoveredTrainId: hoveredTrain()?.id ?? null,
       hoveredStationSr70: hoveredStation()?.sr70 ?? null,
     }),
@@ -296,6 +295,45 @@ export function TrainMap(props: TrainMapProps) {
           }
         }
 
+        // 1b. Draw tracked train routes & predicted positions
+        if (state.trackedIds.length > 0) {
+          const lookup = stationLookup();
+          for (const tid of state.trackedIds) {
+            const tr = state.items.find((it) => it.train.id === tid)?.train;
+            if (!tr) continue;
+            const detail = state.trackedDetails[tid];
+            const pred = predictTrainPosition(tr, detail, lookup, state.nowMs);
+
+            if (pred.route.length >= 2) {
+              ctx.save();
+              ctx.beginPath();
+              for (let rIdx = 0; rIdx < pred.route.length; rIdx++) {
+                const rp = projectLonLat(pred.route[rIdx].lon, pred.route[rIdx].lat);
+                const rx = offsetX + (rp.x - panX) * scale;
+                const ry = offsetY + (rp.y - panY) * scale;
+                if (rIdx === 0) ctx.moveTo(rx, ry);
+                else ctx.lineTo(rx, ry);
+              }
+              ctx.strokeStyle = THEME.ui.accent;
+              ctx.lineWidth = 2.2;
+              ctx.setLineDash([6, 4]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              for (let rIdx = 0; rIdx < pred.route.length; rIdx++) {
+                const rp = projectLonLat(pred.route[rIdx].lon, pred.route[rIdx].lat);
+                const rx = offsetX + (rp.x - panX) * scale;
+                const ry = offsetY + (rp.y - panY) * scale;
+                ctx.beginPath();
+                ctx.arc(rx, ry, 2.8, 0, Math.PI * 2);
+                ctx.fillStyle = THEME.ui.accent;
+                ctx.fill();
+              }
+              ctx.restore();
+            }
+          }
+        }
+
         // 2. Draw trains (on top)
         const showAllLabels = state.z >= 3.2;
         const baseMarkerSize = Math.max(4.5, Math.min(8, 4.2 + Math.log2(state.z) * 1.1));
@@ -314,6 +352,7 @@ export function TrainMap(props: TrainMapProps) {
 
           const isSelected = item.train.id === state.selectedId;
           const isHovered = item.train.id === state.hoveredTrainId;
+          const isTracked = state.trackedIds && state.trackedIds.includes(item.train.id);
           const mult = isSelected ? 1.45 : isHovered ? 1.25 : 1;
           const r = baseMarkerSize * mult;
 
@@ -341,7 +380,7 @@ export function TrainMap(props: TrainMapProps) {
           }
           ctx.fillStyle = item.color;
           ctx.fill();
-          ctx.strokeStyle = THEME.trains.markerStroke;
+          ctx.strokeStyle = isTracked ? THEME.trains.markerStrokeTracked : THEME.trains.markerStroke;
           ctx.lineWidth = 1.2;
           ctx.stroke();
           ctx.restore();

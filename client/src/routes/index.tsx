@@ -26,7 +26,15 @@ const FILTERS: { id: TrainFilter; labelKey: keyof TranslationDict }[] = [
 ];
 
 export default function Home() {
-  const { state: socket, send: sendWs, requestMapQuality } = createTrainSocket();
+  const {
+    state: socket,
+    send: sendWs,
+    requestMapQuality,
+    trackTrain,
+    untrackTrain,
+    openStation,
+    closeStation,
+  } = createTrainSocket();
 
   const [search, setSearch] = createSignal('');
   const [filter, setFilter] = createSignal<TrainFilter>('all');
@@ -120,16 +128,31 @@ export default function Home() {
   const handleSelectTrain = (train: Train | null) => {
     setSelectedId(train ? train.id : null);
     if (train) {
+      const prevSr70 = selectedStationSr70();
+      if (prevSr70) closeStation(prevSr70);
       setSelectedStationSr70(null);
       setSidebarOpen(true);
     }
   };
 
   const handleSelectStation = (station: Station | null) => {
+    const prevSr70 = selectedStationSr70();
+    if (prevSr70 && prevSr70 !== station?.sr70) {
+      closeStation(prevSr70);
+    }
     setSelectedStationSr70(station ? station.sr70 : null);
     if (station) {
       setSelectedId(null);
       setSidebarOpen(true);
+      openStation(station);
+    }
+  };
+
+  const handleToggleTrackTrain = (train: Train) => {
+    if (socket.trackedIds.includes(train.id)) {
+      untrackTrain(train.id);
+    } else {
+      trackTrain(train);
     }
   };
 
@@ -429,6 +452,8 @@ export default function Home() {
             onToggleStations={() => setShowStations((v) => !v)}
             selectedId={selectedId()}
             selectedStationSr70={selectedStationSr70()}
+            trackedIds={socket.trackedIds}
+            trackedDetails={socket.trackedDetails}
             focusRequest={focusRequest()}
             onSelectTrain={handleSelectTrain}
             onSelectStation={handleSelectStation}
@@ -461,6 +486,10 @@ export default function Home() {
               trains={filteredTrains()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
+              trackedIds={socket.trackedIds}
+              trackedDetails={socket.trackedDetails}
+              stationBoards={socket.stationBoards}
+              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}
@@ -477,6 +506,10 @@ export default function Home() {
               trains={filteredTrains()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
+              trackedIds={socket.trackedIds}
+              trackedDetails={socket.trackedDetails}
+              stationBoards={socket.stationBoards}
+              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}
@@ -497,6 +530,10 @@ export default function Home() {
               trains={filteredTrains()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
+              trackedIds={socket.trackedIds}
+              trackedDetails={socket.trackedDetails}
+              stationBoards={socket.stationBoards}
+              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Normalized train record sent over WebSocket as MessagePack.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Train {
     pub id: String,
     pub lat: f64,
@@ -97,13 +97,78 @@ pub struct MapVectorData {
     pub quality: MapQuality,
 }
 
+/// Incremental train update sent after the initial snapshot.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrainDelta {
+    pub timestamp: String,
+    pub fetched_at_ms: i64,
+    pub upserted: Vec<Train>,
+    pub removed_ids: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// A stop along a tracked train's route (from TrainMapLib).
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackedStop {
+    pub key: Option<i64>,
+    pub name: String,
+    pub arrival_ms: Option<i64>,
+    pub departure_ms: Option<i64>,
+    pub stand: Option<String>,
+}
+
+/// Detailed live info for a tracked train (from TrainMapLib).
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackedTrainDetail {
+    pub id: String,
+    pub fetched_at_ms: i64,
+    pub occupancy: Option<i32>,
+    pub delay_min: Option<i32>,
+    pub delay_message: Option<String>,
+    pub location: Option<String>,
+    pub next_station: Option<i32>,
+    pub stops: Vec<TrackedStop>,
+    pub remarks: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// A single departure or arrival row on a station board (from TrainMapLib).
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardEntry {
+    pub train_type: String,
+    pub train_number: String,
+    pub line: Option<String>,
+    pub time_ms: Option<i64>,
+    pub destination: String,
+    pub direction: Vec<String>,
+    pub stand: Option<String>,
+    pub track: Option<String>,
+    pub carrier: Option<String>,
+    pub delay_min: Option<i32>,
+    pub delay_message: Option<String>,
+}
+
+/// Station timetable (departures + arrivals) pushed to clients viewing a station.
+#[derive(Debug, Clone, Serialize)]
+pub struct StationBoardData {
+    pub sr70: String,
+    pub name: String,
+    pub fetched_at_ms: i64,
+    pub departures: Vec<BoardEntry>,
+    pub arrivals: Vec<BoardEntry>,
+    pub error: Option<String>,
+}
+
 /// Broad WebSocket server-to-client envelope (MessagePack map `{ "type": ..., "data": ... }`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum WsServerMessage {
     Trains(TrainSnapshot),
+    TrainsDelta(TrainDelta),
     Stations(StationSnapshot),
     MapGeometry(MapVectorData),
+    TrackedTrain(TrackedTrainDetail),
+    StationBoard(StationBoardData),
     Pong {
         id: Option<String>,
     },
@@ -130,6 +195,21 @@ pub enum WsClientRequest {
         request_id: Option<String>,
         #[serde(default)]
         quality: Option<MapQuality>,
+    },
+    TrackTrain {
+        id: String,
+        train_type: String,
+        train_number: String,
+    },
+    UntrackTrain {
+        id: String,
+    },
+    OpenStation {
+        sr70: String,
+        name: String,
+    },
+    CloseStation {
+        sr70: String,
     },
     Ping {
         #[serde(default)]

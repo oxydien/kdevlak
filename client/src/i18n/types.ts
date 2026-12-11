@@ -61,4 +61,17 @@ export interface TranslationDict {
   workInProgress: string;
   timetablesWipDesc: string;
   lastUpdateAt: string;
+  trackTrain: string;
+  untrackTrain: string;
+  trackingActive: string;
+  routeStops: string;
+  routeNotTracked: string;
+  occupancy: string;
+  remarks: string;
+  predictedPosition: string;
+  departures: string;
+  arrivals: string;
+  platform: string;
+  loadingTimetable: string;
+  noEntries: string;
 }

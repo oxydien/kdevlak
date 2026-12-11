@@ -9,10 +9,18 @@ import {
   projectLonLat,
 } from './geo';
 
+export interface RailChunk {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  path: Path2D;
+}
+
 export interface CompiledRailLayer {
   color: string;
   width: number;
-  path: Path2D;
+  chunks: RailChunk[];
 }
 
 export interface CompiledMapGeometry {
@@ -22,6 +30,77 @@ export interface CompiledMapGeometry {
   outlineStroke: number;
   outlinePath: Path2D;
   railLayers: CompiledRailLayer[];
+}
+
+const GRID_COLS = 10;
+const GRID_ROWS = 6;
+const NUM_RE = /-?\d+(?:\.\d+)?/g;
+
+function parsePathBounds(pathStr: string): [number, number, number, number] | null {
+  NUM_RE.lastIndex = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+
+  while (true) {
+    const mx = NUM_RE.exec(pathStr);
+    if (!mx) break;
+    const my = NUM_RE.exec(pathStr);
+    if (!my) break;
+    const x = parseFloat(mx[0]);
+    const y = parseFloat(my[0]);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    count++;
+  }
+  return count > 0 ? [minX, minY, maxX, maxY] : null;
+}
+
+function buildRailChunks(paths: string[], mapWidth: number, mapHeight: number): RailChunk[] {
+  const buckets = new Map<
+    number,
+    { minX: number; minY: number; maxX: number; maxY: number; strs: string[] }
+  >();
+
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    const bounds = parsePathBounds(p);
+    if (!bounds) continue;
+    const [bMinX, bMinY, bMaxX, bMaxY] = bounds;
+    const midX = (bMinX + bMaxX) * 0.5;
+    const midY = (bMinY + bMaxY) * 0.5;
+    const gx = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((midX / mapWidth) * GRID_COLS)));
+    const gy = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((midY / mapHeight) * GRID_ROWS)));
+    const key = gy * GRID_COLS + gx;
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { minX: bMinX, minY: bMinY, maxX: bMaxX, maxY: bMaxY, strs: [] };
+      buckets.set(key, bucket);
+    } else {
+      if (bMinX < bucket.minX) bucket.minX = bMinX;
+      if (bMinY < bucket.minY) bucket.minY = bMinY;
+      if (bMaxX > bucket.maxX) bucket.maxX = bMaxX;
+      if (bMaxY > bucket.maxY) bucket.maxY = bMaxY;
+    }
+    bucket.strs.push(p);
+  }
+
+  const chunks: RailChunk[] = [];
+  for (const b of buckets.values()) {
+    chunks.push({
+      minX: b.minX,
+      minY: b.minY,
+      maxX: b.maxX,
+      maxY: b.maxY,
+      path: new Path2D(b.strs.join('')),
+    });
+  }
+  return chunks;
 }
 
 const compiledCache = new WeakMap<MapVectorData, CompiledMapGeometry>();
@@ -34,7 +113,7 @@ export function getCompiledMapGeometry(data: MapVectorData): CompiledMapGeometry
   const railLayers: CompiledRailLayer[] = data.rail_layers.map((layer) => ({
     color: layer.color,
     width: layer.width,
-    path: new Path2D(layer.paths.join('')),
+    chunks: buildRailChunks(layer.paths, data.width, data.height),
   }));
 
   const compiled: CompiledMapGeometry = {
@@ -122,11 +201,16 @@ export function drawMapBackground({
   ctx.fillStyle = THEME.map.backdrop;
   ctx.fillRect(worldX, worldY, worldW, worldH);
 
-  // Country outline + rail layers
+  // Country outline + spatially-culled rail layers
   if (compiledMap) {
     const sx = worldW / compiledMap.width;
     const sy = worldH / compiledMap.height;
     const strokeDampen = zoom > 4 ? Math.pow(4 / zoom, 0.35) : 1;
+
+    const viewMinX = (-worldX / worldW) * compiledMap.width;
+    const viewMaxX = ((width - worldX) / worldW) * compiledMap.width;
+    const viewMinY = (-worldY / worldH) * compiledMap.height;
+    const viewMaxY = ((height - worldY) / worldH) * compiledMap.height;
 
     ctx.save();
     ctx.translate(worldX, worldY);
@@ -140,9 +224,23 @@ export function drawMapBackground({
 
     for (let i = 0; i < compiledMap.railLayers.length; i++) {
       const layer = compiledMap.railLayers[i];
+      // Client-side LOD: skip finer/secondary rail layers when zoomed out
+      if (zoom < 1.8 && i > 0 && layer.width < 0.9) continue;
       ctx.strokeStyle = layer.color;
       ctx.lineWidth = layer.width * strokeDampen;
-      ctx.stroke(layer.path);
+      const chunks = layer.chunks;
+      for (let c = 0; c < chunks.length; c++) {
+        const ch = chunks[c];
+        if (
+          ch.maxX < viewMinX ||
+          ch.minX > viewMaxX ||
+          ch.maxY < viewMinY ||
+          ch.minY > viewMaxY
+        ) {
+          continue;
+        }
+        ctx.stroke(ch.path);
+      }
     }
     ctx.restore();
   } else {
