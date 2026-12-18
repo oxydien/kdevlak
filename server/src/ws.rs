@@ -68,6 +68,18 @@ async fn handle_client_request(
                 Err(err) => encode_ws_error(request_id, err),
             }
         }
+        WsClientRequest::GetTrainPath {
+            request_id,
+            id,
+            train_type,
+            train_number,
+        } => match hub
+            .get_train_path_ws_bytes(id, train_type, train_number)
+            .await
+        {
+            Ok(bytes) => Some(bytes),
+            Err(err) => encode_ws_error(request_id, err),
+        },
         WsClientRequest::TrackTrain {
             id,
             train_type,

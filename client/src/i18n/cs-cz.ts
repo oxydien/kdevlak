@@ -77,4 +77,6 @@ export const csCz: TranslationDict = {
   platform: 'Nástupiště / Kolej',
   loadingTimetable: 'Načítám jízdní řád…',
   noEntries: 'Žádné záznamy.',
+  stationsSection: 'Stanice',
+  predictedDelay: 'Živě',
 };

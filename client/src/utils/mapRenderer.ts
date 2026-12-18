@@ -198,8 +198,8 @@ export function drawMapBackground({
   const worldH = MAP_HEIGHT * scale;
 
   // Map backdrop
-  ctx.fillStyle = THEME.map.backdrop;
-  ctx.fillRect(worldX, worldY, worldW, worldH);
+  //ctx.fillStyle = THEME.map.backdrop;
+  //ctx.fillRect(worldX, worldY, worldW, worldH);
 
   // Country outline + spatially-culled rail layers
   if (compiledMap) {

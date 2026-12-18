@@ -30,6 +30,7 @@ export default function Home() {
     state: socket,
     send: sendWs,
     requestMapQuality,
+    requestTrainPath,
     trackTrain,
     untrackTrain,
     openStation,
@@ -113,6 +114,18 @@ export default function Home() {
     });
   });
 
+  const matchingStations = createMemo(() => {
+    const q = search().trim().toLowerCase();
+    if (!q) return [];
+    return socket.stations
+      .filter(
+        (st) =>
+          st.name.toLowerCase().includes(q) || st.sr70.toLowerCase().includes(q),
+      )
+      .sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0))
+      .slice(0, 25);
+  });
+
   const selectedTrain = createMemo(() => {
     const id = selectedId();
     if (!id) return null;
@@ -126,12 +139,18 @@ export default function Home() {
   });
 
   const handleSelectTrain = (train: Train | null) => {
+    const prevTrainId = selectedId();
+    if (prevTrainId && prevTrainId !== train?.id) {
+      untrackTrain(prevTrainId);
+    }
     setSelectedId(train ? train.id : null);
     if (train) {
       const prevSr70 = selectedStationSr70();
       if (prevSr70) closeStation(prevSr70);
       setSelectedStationSr70(null);
       setSidebarOpen(true);
+      trackTrain(train);
+      requestTrainPath(train);
     }
   };
 
@@ -142,17 +161,11 @@ export default function Home() {
     }
     setSelectedStationSr70(station ? station.sr70 : null);
     if (station) {
+      const prevTrainId = selectedId();
+      if (prevTrainId) untrackTrain(prevTrainId);
       setSelectedId(null);
       setSidebarOpen(true);
       openStation(station);
-    }
-  };
-
-  const handleToggleTrackTrain = (train: Train) => {
-    if (socket.trackedIds.includes(train.id)) {
-      untrackTrain(train.id);
-    } else {
-      trackTrain(train);
     }
   };
 
@@ -246,7 +259,17 @@ export default function Home() {
                     }
               }
             >
-              <span class="relative flex h-2 w-2">
+              <span
+                class={[
+                  'live-conic-ring relative flex h-3.5 w-3.5 items-center justify-center rounded-full',
+                  socket.status === 'connected'
+                    ? socket.lastMessageSeq % 2 === 0
+                      ? 'live-conic-anim-a'
+                      : 'live-conic-anim-b'
+                    : '',
+                ]}
+                style={{ '--live-ring-color': statusColor() }}
+              >
                 <Show when={flashing()}>
                   <span
                     class="absolute inline-flex h-full w-full animate-ping rounded-full opacity-85"
@@ -255,7 +278,7 @@ export default function Home() {
                 </Show>
                 <span
                   class={[
-                    'relative inline-flex h-2 w-2 rounded-full',
+                    'relative inline-flex h-1.5 w-1.5 rounded-full',
                     isStatusPulsing() ? 'animate-pulse' : '',
                   ]}
                   style={{ 'background-color': statusColor() }}
@@ -454,6 +477,7 @@ export default function Home() {
             selectedStationSr70={selectedStationSr70()}
             trackedIds={socket.trackedIds}
             trackedDetails={socket.trackedDetails}
+            trainPaths={socket.trainPaths}
             focusRequest={focusRequest()}
             onSelectTrain={handleSelectTrain}
             onSelectStation={handleSelectStation}
@@ -484,12 +508,13 @@ export default function Home() {
           <div class="hidden lg:flex lg:h-full lg:min-h-0">
             <TrainSidebar
               trains={filteredTrains()}
+              stations={socket.stations}
+              matchingStations={matchingStations()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
               trackedIds={socket.trackedIds}
               trackedDetails={socket.trackedDetails}
               stationBoards={socket.stationBoards}
-              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}
@@ -504,12 +529,13 @@ export default function Home() {
           <div class="flex min-h-0 flex-1 flex-col lg:hidden">
             <TrainSidebar
               trains={filteredTrains()}
+              stations={socket.stations}
+              matchingStations={matchingStations()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
               trackedIds={socket.trackedIds}
               trackedDetails={socket.trackedDetails}
               stationBoards={socket.stationBoards}
-              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}
@@ -528,12 +554,13 @@ export default function Home() {
           <div class="absolute right-0 bottom-0 left-0 z-20 flex max-h-[55dvh] flex-col overflow-hidden shadow-2xl lg:hidden">
             <TrainSidebar
               trains={filteredTrains()}
+              stations={socket.stations}
+              matchingStations={matchingStations()}
               selectedTrain={selectedTrain()}
               selectedStation={selectedStation()}
               trackedIds={socket.trackedIds}
               trackedDetails={socket.trackedDetails}
               stationBoards={socket.stationBoards}
-              onToggleTrackTrain={handleToggleTrackTrain}
               onSelectTrain={handleSelectTrain}
               onSelectStation={handleSelectStation}
               onFocusTrain={handleFocusTrain}

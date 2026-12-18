@@ -5,24 +5,24 @@ import {
   Copy,
   Crosshair,
   PanelRightCloseIcon,
-  Radar, RadarIcon,
   X,
 } from '@lucide/solid';
 import { For, Show, createSignal } from 'solid-js';
 import { THEME } from '../config/theme';
-import {t, tc} from '../i18n';
+import { t } from '../i18n';
 import type { Station } from '../types/station';
 import type { StationBoardData, TrackedTrainDetail } from '../types/tracking';
 import { formatTrainTitle, getTrainColor, type Train } from '../types/train';
 
 export interface TrainSidebarProps {
   trains: Train[];
+  stations?: Station[];
+  matchingStations?: Station[];
   selectedTrain: Train | null;
   selectedStation?: Station | null;
   trackedIds?: string[];
   trackedDetails?: Record<string, TrackedTrainDetail>;
   stationBoards?: Record<string, StationBoardData>;
-  onToggleTrackTrain?: (train: Train) => void;
   onSelectTrain: (train: Train | null) => void;
   onSelectStation?: (station: Station | null) => void;
   onFocusTrain: (train: Train) => void;
@@ -60,8 +60,6 @@ export function TrainSidebar(props: TrainSidebarProps) {
   const [boardTab, setBoardTab] = createSignal<'departures' | 'arrivals'>('departures');
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const isTracked = (id: string) => (props.trackedIds ?? []).includes(id);
-
   const findLiveTrain = (trainType: string, trainNumber: string): Train | undefined => {
     const num = trainNumber.trim();
     const ty = trainType.trim().toLowerCase();
@@ -70,6 +68,26 @@ export function TrainSidebar(props: TrainSidebarProps) {
         (tr) => tr.train_number.trim() === num && tr.train_type.trim().toLowerCase() === ty,
       ) ?? props.trains.find((tr) => tr.train_number.trim() === num)
     );
+  };
+
+  const findStation = (
+    sr70?: string | null,
+    name?: string | null,
+  ): Station | undefined => {
+    const list = props.stations ?? [];
+    if (list.length === 0) return undefined;
+    const code = sr70?.trim();
+    if (code) {
+      const byCode = list.find(
+        (st) => st.sr70.trim() === code || st.sr70.trim().startsWith(code),
+      );
+      if (byCode) return byCode;
+    }
+    const norm = name?.trim().toLowerCase();
+    if (norm) {
+      return list.find((st) => st.name.trim().toLowerCase() === norm);
+    }
+    return undefined;
   };
 
   const copyJson = async (data: unknown) => {
@@ -137,6 +155,55 @@ export function TrainSidebar(props: TrainSidebarProps) {
                 </div>
 
                 <div class="theme-divide min-h-0 flex-1 divide-y overflow-y-auto">
+                  <Show when={(props.matchingStations?.length ?? 0) > 0}>
+                    <div
+                      class="px-4 py-2 text-[11px] font-semibold tracking-wider uppercase"
+                      style={{
+                        'background-color': THEME.ui.bgPrimary,
+                        color: THEME.ui.textMuted,
+                      }}
+                    >
+                      {t('stationsSection')} ({props.matchingStations!.length})
+                    </div>
+                    <For each={props.matchingStations}>
+                      {(st) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            props.onSelectStation?.(st);
+                            props.onFocusStation?.(st);
+                          }}
+                          class="theme-hover-surface flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition"
+                        >
+                          <div class="flex min-w-0 items-center gap-2">
+                            <Building2
+                              size={14}
+                              class="shrink-0"
+                              style={{
+                                color:
+                                  st.reconstruction > 0
+                                    ? THEME.stations.reconstruction
+                                    : THEME.stations.majorDot,
+                              }}
+                            />
+                            <span
+                              class="truncate text-sm font-medium"
+                              style={{ color: THEME.ui.textPrimary }}
+                            >
+                              {st.name}
+                            </span>
+                          </div>
+                          <span
+                            class="shrink-0 font-mono text-[11px]"
+                            style={{ color: THEME.ui.textMuted }}
+                          >
+                            SR70:{st.sr70}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </Show>
+
                   <For
                     each={props.trains.slice(0, 150)}
                     fallback={
@@ -207,40 +274,6 @@ export function TrainSidebar(props: TrainSidebarProps) {
                         </button>
 
                         <div class="flex shrink-0 items-center gap-1.5">
-                          <Show when={props.onToggleTrackTrain}>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                props.onToggleTrackTrain?.(train);
-                              }}
-                              title={
-                                isTracked(train.id)
-                                  ? t('untrackTrain')
-                                  : t('trackTrain')
-                              }
-                              aria-label={
-                                isTracked(train.id)
-                                  ? t('untrackTrain')
-                                  : t('trackTrain')
-                              }
-                              class="flex h-7 w-7 items-center justify-center rounded-md border transition"
-                              style={
-                                isTracked(train.id)
-                                  ? {
-                                      'background-color': `${THEME.ui.accent}26`,
-                                      'border-color': `${THEME.ui.accent}66`,
-                                      color: THEME.ui.accent,
-                                    }
-                                  : {
-                                      'border-color': THEME.ui.border,
-                                      color: THEME.ui.textMuted,
-                                    }
-                              }
-                            >
-                              <Radar size={13} />
-                            </button>
-                          </Show>
                           <span
                             class="inline-block rounded px-1.5 py-0.5 font-mono text-xs font-medium"
                             style={getDelayBadgeStyle(train.delay_min)}
@@ -266,10 +299,10 @@ export function TrainSidebar(props: TrainSidebarProps) {
             {(station) => (
               <div class="flex min-h-0 flex-1 flex-col">
                 <div
-                  class="flex shrink-0 items-start justify-between gap-2 border-b px-4 py-3.5"
+                  class="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3.5"
                   style={{ 'border-color': THEME.ui.border }}
                 >
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex">
                     <div class="flex flex-wrap items-center gap-2">
                       <Building2
                         size={16}
@@ -287,48 +320,51 @@ export function TrainSidebar(props: TrainSidebarProps) {
                       >
                         {station().name}
                       </h2>
+                      <Show when={station().reconstruction > 0}>
+                        <span
+                          class="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          style={{
+                            'background-color': `${THEME.stations.reconstruction}33`,
+                            color: THEME.stations.reconstruction,
+                          }}
+                        >
+                          {t('reconstruction')}
+                        </span>
+                      </Show>
                     </div>
-                    <Show when={station().reconstruction > 0}>
-                      <span
-                        class="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        style={{
-                          'background-color': `${THEME.stations.reconstruction}33`,
-                          color: THEME.stations.reconstruction,
-                        }}
-                      >
-                        {t('reconstruction')}
-                      </span>
-                    </Show>
                   </div>
-
-                  <div class="flex shrink-0 items-center gap-1">
-                    <Show when={props.onFocusStation}>
-                      <button
-                        type="button"
-                        onClick={() => props.onFocusStation?.(station())}
-                        class="theme-hover-surface flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
-                        style={{
-                          'border-color': THEME.ui.border,
-                          color: THEME.ui.textPrimary,
-                        }}
-                      >
-                        <Crosshair size={13} />
-                        <span>{t('locate')}</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      onClick={() => props.onSelectStation?.(null)}
-                      aria-label={t('close')}
-                      class="theme-hover-text theme-hover-surface flex h-8 w-8 items-center justify-center rounded-lg transition"
-                      style={{ color: THEME.ui.textSecondary }}
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => props.onSelectStation?.(null)}
+                    aria-label={t('close')}
+                    class="theme-hover-text theme-hover-surface flex h-8 w-8 items-center justify-center rounded-lg transition"
+                    style={{ color: THEME.ui.textSecondary }}
+                  >
+                    <X size={15} />
+                  </button>
                 </div>
 
                 <div class="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 text-sm">
+                  <nav class="flex items-center justify-end gap-2">
+                    <div class="flex shrink-0 items-center gap-1">
+                      <Show when={props.onFocusStation}>
+                        <button
+                          type="button"
+                          onClick={() => props.onFocusStation?.(station())}
+                          class="theme-hover-surface flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+                          style={{
+                            'border-color': THEME.ui.border,
+                            color: THEME.ui.textPrimary,
+                          }}
+                        >
+                          <Crosshair size={13} />
+                          <span>{t('locate')}</span>
+                        </button>
+                      </Show>
+
+                    </div>
+                  </nav>
+
                   {/* Station Telemetry */}
                   <div class="grid grid-cols-2 gap-2.5 text-xs">
                     <div
@@ -538,7 +574,7 @@ export function TrainSidebar(props: TrainSidebarProps) {
                                               class="font-mono text-[11px]"
                                               style={{ color: THEME.ui.textMuted }}
                                             >
-                                              {row.stand}/{row.track}
+                                              {row.stand}<Show when={row.track}>/{row.track}</Show>
                                             </div>
                                           </Show>
                                           <Show when={(row.delay_min ?? 0) > 0}>
@@ -659,36 +695,7 @@ export function TrainSidebar(props: TrainSidebarProps) {
 
             <div class="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 text-sm">
               {/* Navigation */}
-              <nav class="flex gap-2 items-center justify-between">
-                <Show when={props.onToggleTrackTrain}>
-                  <button
-                    type="button"
-                    onClick={() => props.onToggleTrackTrain?.(train())}
-                    class="theme-hover-surface flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
-                    style={
-                      isTracked(train().id)
-                        ? {
-                          'background-color': `${THEME.ui.accent}26`,
-                          'border-color': `${THEME.ui.accent}66`,
-                          color: THEME.ui.accent,
-                        }
-                        : {
-                          'border-color': THEME.ui.border,
-                          color: THEME.ui.textPrimary,
-                        }
-                    }
-                    title={
-                      isTracked(train().id) ? t('untrackTrain') : t('trackTrain')
-                    }
-                  >
-                    <Radar size={13} />
-                    <span>
-                      {isTracked(train().id)
-                        ? t('trackingActive')
-                        : t('trackTrain')}
-                    </span>
-                  </button>
-                </Show>
+              <nav class="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => props.onFocusTrain(train())}
@@ -711,27 +718,63 @@ export function TrainSidebar(props: TrainSidebarProps) {
                   'border-color': THEME.ui.border,
                 }}
               >
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <span
                     class="text-xs font-medium uppercase"
                     style={{ color: THEME.ui.textSecondary }}
                   >
                     {t('route')}
                   </span>
-                  <span
-                    class="rounded-md px-2 py-0.5 font-mono text-xs font-semibold"
-                    style={getDelayBadgeStyle(train().delay_min)}
-                  >
-                    {t('delay')}: {train().delay_text || `${train().delay_min} min`}
-                  </span>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span
+                      class="rounded-md px-2 py-0.5 font-mono text-xs font-semibold"
+                      style={getDelayBadgeStyle(train().delay_min)}
+                    >
+                      {t('delay')}: {train().delay_text || `${train().delay_min} min`}
+                    </span>
+                  </div>
                 </div>
                 <div
-                  class="mt-2 flex items-center gap-2 text-sm font-semibold"
+                  class="mt-2 flex flex-wrap items-center gap-1.5 text-sm font-semibold"
                   style={{ color: THEME.ui.textPrimary }}
                 >
-                  <span>{train().origin || '—'}</span>
-                  <span style={{ color: THEME.ui.textMuted }}>→</span>
-                  <span>{train().destination || '—'}</span>
+                  {(() => {
+                    const origSt = () => findStation(null, train().origin);
+                    const destSt = () => findStation(null, train().destination);
+                    return (
+                      <>
+                        <Show
+                          when={origSt()}
+                          fallback={<span>{train().origin || '—'}</span>}
+                        >
+                          {(st) => (
+                            <button
+                              type="button"
+                              onClick={() => props.onSelectStation?.(st())}
+                              class="text-left hover:underline hover:decoration-dotted underline-offset-4 transition hover:opacity-80"
+                            >
+                              {train().origin}
+                            </button>
+                          )}
+                        </Show>
+                        <span style={{ color: THEME.ui.textMuted }}>→</span>
+                        <Show
+                          when={destSt()}
+                          fallback={<span>{train().destination || '—'}</span>}
+                        >
+                          {(st) => (
+                            <button
+                              type="button"
+                              onClick={() => props.onSelectStation?.(st())}
+                              class="text-left hover:underline hover:decoration-dotted underline-offset-4 transition hover:opacity-80"
+                            >
+                              {train().destination}
+                            </button>
+                          )}
+                        </Show>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -754,7 +797,26 @@ export function TrainSidebar(props: TrainSidebarProps) {
                     class="mt-0.5 font-semibold"
                     style={{ color: THEME.ui.textPrimary }}
                   >
-                    {train().confirmed_station || '—'}
+                    {(() => {
+                      const st = () =>
+                        findStation(train().confirmed_sr70, train().confirmed_station);
+                      return (
+                        <Show
+                          when={st()}
+                          fallback={<span>{train().confirmed_station || '—'}</span>}
+                        >
+                          {(station) => (
+                            <button
+                              type="button"
+                              onClick={() => props.onSelectStation?.(station())}
+                              class="text-left hover:underline hover:decoration-dotted underline-offset-4 transition hover:opacity-80"
+                            >
+                              {train().confirmed_station}
+                            </button>
+                          )}
+                        </Show>
+                      );
+                    })()}
                     <Show when={train().confirmed_sr70}>
                       <span
                         class="ml-1.5 font-mono text-xs font-normal"
@@ -803,7 +865,26 @@ export function TrainSidebar(props: TrainSidebarProps) {
                     class="mt-0.5 font-semibold"
                     style={{ color: THEME.ui.textPrimary }}
                   >
-                    {train().next_station || '—'}
+                    {(() => {
+                      const st = () =>
+                        findStation(train().next_station_sr70, train().next_station);
+                      return (
+                        <Show
+                          when={st()}
+                          fallback={<span>{train().next_station || '—'}</span>}
+                        >
+                          {(station) => (
+                            <button
+                              type="button"
+                              onClick={() => props.onSelectStation?.(station())}
+                              class="text-left hover:underline hover:decoration-dotted underline-offset-4 transition hover:opacity-80"
+                            >
+                              {train().next_station}
+                            </button>
+                          )}
+                        </Show>
+                      );
+                    })()}
                     <Show when={train().next_station_sr70}>
                       <span
                         class="ml-1.5 font-mono text-xs font-normal"
@@ -842,24 +923,35 @@ export function TrainSidebar(props: TrainSidebarProps) {
                   >
                     {t('routeStops')}
                   </span>
-                </div>
 
                   <Show
-                    when={isTracked(train().id)}
-                    fallback={
-                      <span
-                        class="text-xs "
-                        style={{ color: THEME.ui.textMuted }}
-                      >
-                        {tc('routeNotTracked', {"icon": <RadarIcon class="inline" />})}
-                      </span>
+                    when={
+                      props.trackedDetails?.[train().id]?.delay_min !== null &&
+                      props.trackedDetails?.[train().id]?.delay_min !== undefined
                     }
                   >
                     {(() => {
-                      const detail = () => props.trackedDetails?.[train().id];
+                      const predDelay = () =>
+                        props.trackedDetails![train().id]!.delay_min!;
                       return (
+                        <span
+                          class="rounded-md px-2 py-0.5 font-mono text-xs font-semibold"
+                          style={{
+                            ...getDelayBadgeStyle(predDelay()),
+                          }}
+                        >
+                            {t('predictedDelay')}: {predDelay()} min
+                          </span>
+                      );
+                    })()}
+                  </Show>
+                </div>
 
-
+                  {(() => {
+                      const detail = () => props.trackedDetails?.[train().id];
+                      const activeDelayMin = () =>
+                        detail()?.delay_min ?? train().delay_min ?? 0;
+                      return (
                         <Show
                           when={detail()}
                           fallback={
@@ -886,30 +978,85 @@ export function TrainSidebar(props: TrainSidebarProps) {
                                   <For each={d().stops}>
                                     {(stop, idx) => {
                                       const isNextStation = () => idx() === d().next_station;
+                                      const baseMs = () =>
+                                        stop.departure_ms ?? stop.arrival_ms;
+                                      const delayedMs = () => {
+                                        const b = baseMs();
+                                        const dm = activeDelayMin();
+                                        return b !== null && dm !== 0
+                                          ? b + dm * 60_000
+                                          : null;
+                                      };
+
+                                      const stopStation = () =>
+                                        findStation(null, stop.name);
 
                                       return (
-                                        <div class="flex items-center justify-between gap-2 py-1.5 text-xs">
-                                      <span
-                                        class="truncate"
-                                        style={{color: isNextStation() ? THEME.ui.accent : THEME.ui.textSecondary}}
-                                      >
-                                        {stop.name}
-                                      </span>
+                                        <button
+                                          type="button"
+                                          disabled={!stopStation()}
+                                          onClick={() => {
+                                            const st = stopStation();
+                                            if (st) props.onSelectStation?.(st);
+                                          }}
+                                          class={[
+                                            'flex w-full items-center justify-between gap-2 rounded px-1 py-1.5 text-left text-xs transition',
+                                            stopStation()
+                                              ? 'theme-hover-surface cursor-pointer'
+                                              : 'cursor-default',
+                                          ]}
+                                        >
+                                          <span
+                                            class="truncate"
+                                            style={{
+                                              color: isNextStation()
+                                                ? THEME.ui.accent
+                                                : THEME.ui.textSecondary,
+                                            }}
+                                          >
+                                            {stop.name}
+                                          </span>
                                           <div
                                             class="flex shrink-0 items-center gap-2 font-mono text-[11px]"
-                                            style={{color: isNextStation() ? THEME.ui.accent : THEME.ui.textSecondary }}
+                                            style={{
+                                              color: isNextStation()
+                                                ? THEME.ui.accent
+                                                : THEME.ui.textSecondary,
+                                            }}
                                           >
-                                        <span>
-                                          {formatTimeMs(stop.departure_ms ?? stop.arrival_ms)}
-                                        </span>
+                                            <Show
+                                              when={delayedMs() !== null}
+                                              fallback={
+                                                <span>{formatTimeMs(baseMs())}</span>
+                                              }
+                                            >
+                                              <span
+                                                class="line-through opacity-60"
+                                                style={{ color: THEME.ui.textMuted }}
+                                              >
+                                                {formatTimeMs(baseMs())}
+                                              </span>
+                                              <span
+                                                style={{
+                                                  color:
+                                                    activeDelayMin() >= 15
+                                                      ? THEME.trains.delayHeavy
+                                                      : activeDelayMin() >= 5
+                                                        ? THEME.trains.delayModerate
+                                                        : THEME.ui.textPrimary,
+                                                }}
+                                              >
+                                                {formatTimeMs(delayedMs())}
+                                              </span>
+                                            </Show>
                                             <Show when={stop.stand}>
-                                          <span style={{color: THEME.ui.textMuted}}>
-                                            {stop.stand}
-                                          </span>
+                                              <span style={{ color: THEME.ui.textMuted }}>
+                                                {stop.stand}
+                                              </span>
                                             </Show>
                                           </div>
-                                        </div>
-                                      )
+                                        </button>
+                                      );
                                     }}
                                   </For>
                                 </div>
@@ -917,9 +1064,8 @@ export function TrainSidebar(props: TrainSidebarProps) {
                             </>
                           )}
                         </Show>
-                    );
+                      );
                     })()}
-                  </Show>
               </div>
 
 

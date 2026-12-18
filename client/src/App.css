@@ -41,3 +41,42 @@ button {
 *::-webkit-scrollbar-thumb {
     background-color: var(--ui-accent);
 }
+
+@property --live-angle {
+    syntax: '<angle>';
+    initial-value: 0deg;
+    inherits: false;
+}
+
+@keyframes live-countdown-a {
+    from {
+        --live-angle: 0deg;
+    }
+    to {
+        --live-angle: 360deg;
+    }
+}
+
+@keyframes live-countdown-b {
+    from {
+        --live-angle: 0deg;
+    }
+    to {
+        --live-angle: 360deg;
+    }
+}
+
+.live-conic-ring {
+    background: conic-gradient(
+        var(--live-ring-color, #10b981) var(--live-angle),
+        color-mix(in srgb, var(--live-ring-color, #10b981) 20%, transparent) 0deg
+    );
+}
+
+.live-conic-anim-a {
+    animation: live-countdown-a 15s linear forwards;
+}
+
+.live-conic-anim-b {
+    animation: live-countdown-b 15s linear forwards;
+}

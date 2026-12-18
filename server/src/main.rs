@@ -5,6 +5,7 @@ mod hub;
 mod ipws_service;
 mod map_geometry;
 mod models;
+mod rail_graph;
 mod ws;
 mod frontend;
 

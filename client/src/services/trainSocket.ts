@@ -7,6 +7,8 @@ import type {
   StationBoardData,
   TrackedStop,
   TrackedTrainDetail,
+  TrainPathData,
+  TrainPathSegment,
 } from '../types/tracking';
 import type { ConnectionState, Train, TrainSnapshot } from '../types/train';
 import { decodeStationSnapshot } from './stationsApi';
@@ -25,12 +27,20 @@ export interface TrainSocketState {
   trackedIds: string[];
   trackedDetails: Record<string, TrackedTrainDetail>;
   stationBoards: Record<string, StationBoardData>;
+  trainPaths: Record<string, TrainPathData>;
 }
 
 export type WsClientRequest =
   | { type: 'get_trains'; request_id?: string }
   | { type: 'get_stations'; request_id?: string }
   | { type: 'get_map_geometry'; request_id?: string; quality?: MapQuality }
+  | {
+      type: 'get_train_path';
+      request_id?: string;
+      id: string;
+      train_type: string;
+      train_number: string;
+    }
   | { type: 'track_train'; id: string; train_type: string; train_number: string }
   | { type: 'untrack_train'; id: string }
   | { type: 'open_station'; sr70: string; name: string }
@@ -263,6 +273,26 @@ function decodeStationBoard(raw: unknown): StationBoardData {
   };
 }
 
+function decodeTrainPath(raw: unknown): TrainPathData {
+  const row = raw as [
+    string,
+    [string, string, [number, number][]][],
+    string | null,
+  ];
+  const segments: TrainPathSegment[] = Array.isArray(row[1])
+    ? row[1].map((seg) => ({
+        from_station: seg[0],
+        to_station: seg[1],
+        coords: Array.isArray(seg[2]) ? seg[2] : [],
+      }))
+    : [];
+  return {
+    id: row[0],
+    segments,
+    error: row[2] ?? null,
+  };
+}
+
 function defaultWsUrl(): string {
   const custom = import.meta.env.VITE_WS_URL as string | undefined;
   if (custom) return custom;
@@ -285,6 +315,7 @@ export function createTrainSocket(urlAccessor?: () => string) {
     trackedIds: [],
     trackedDetails: {},
     stationBoards: {},
+    trainPaths: {},
   });
 
   let activeWs: WebSocket | null = null;
@@ -427,6 +458,11 @@ export function createTrainSocket(urlAccessor?: () => string) {
             setState((s) => {
               s.stationBoards[board.sr70] = board;
             });
+          } else if (msgType === 'train_path') {
+            const pathData = decodeTrainPath(msgData);
+            setState((s) => {
+              s.trainPaths[pathData.id] = pathData;
+            });
           } else if (msgType === 'stations') {
             const snapshot = decodeStationSnapshot(msgData);
             setState((s) => {
@@ -533,8 +569,20 @@ export function createTrainSocket(urlAccessor?: () => string) {
     setState((s) => {
       s.trackedIds = s.trackedIds.filter((tid) => tid !== id);
       delete s.trackedDetails[id];
+      delete s.trainPaths[id];
     });
     send({ type: 'untrack_train', id });
+  };
+
+  const requestTrainPath = (train: Train) => {
+    if (state.trainPaths[train.id]) return;
+    send({
+      type: 'get_train_path',
+      request_id: `path-${train.id}`,
+      id: train.id,
+      train_type: train.train_type,
+      train_number: train.train_number,
+    });
   };
 
   const openStation = (station: Station) => {
@@ -551,6 +599,7 @@ export function createTrainSocket(urlAccessor?: () => string) {
     state,
     send,
     requestMapQuality,
+    requestTrainPath,
     trackTrain,
     untrackTrain,
     openStation,

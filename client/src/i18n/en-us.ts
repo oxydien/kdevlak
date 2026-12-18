@@ -77,4 +77,6 @@ export const enUs: TranslationDict = {
   platform: 'Platform / Track',
   loadingTimetable: 'Loading timetable…',
   noEntries: 'No entries available.',
+  stationsSection: 'Stations',
+  predictedDelay: 'Live',
 };

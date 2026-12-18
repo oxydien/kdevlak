@@ -2,7 +2,11 @@ use crate::config::AppConfig;
 use crate::fetcher::TrainFetcher;
 use crate::ipws_service::IpwsService;
 use crate::map_geometry::build_map_vector_data;
-use crate::models::{MapQuality, Train, TrainDelta, WsServerMessage};
+use crate::models::{
+    MapQuality, TrackedTrainDetail, Train, TrainDelta, TrainPathData, TrainPathSegment,
+    WsServerMessage,
+};
+use crate::rail_graph::RailGraph;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +17,7 @@ use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 const STATIONS_CACHE_TTL: Duration = Duration::from_secs(3600);
 const TRACKED_TRAIN_TTL: Duration = Duration::from_secs(15);
 const TRACKED_STATION_TTL: Duration = Duration::from_secs(30);
+const TRAIN_PATH_TTL: Duration = Duration::from_secs(300);
 
 pub type ClientId = u64;
 
@@ -38,7 +43,11 @@ pub struct TrainHub {
     latest_payload: RwLock<Option<(Vec<u8>, Instant)>>,
     previous_trains: RwLock<HashMap<String, Train>>,
     stations_cache: RwLock<Option<(Vec<u8>, Vec<u8>, Instant)>>,
+    stations_coords: RwLock<HashMap<String, (f64, f64)>>,
     map_geometry_cache: RwLock<HashMap<MapQuality, Vec<u8>>>,
+    rail_graph: RwLock<Option<Arc<RailGraph>>>,
+    train_paths_cache: RwLock<HashMap<String, (Vec<u8>, Instant)>>,
+    tracked_detail_cache: RwLock<HashMap<String, (TrackedTrainDetail, Instant)>>,
     tracked_trains: RwLock<HashMap<String, TrackedTrainEntry>>,
     tracked_stations: RwLock<HashMap<String, TrackedStationEntry>>,
     tx: broadcast::Sender<Vec<u8>>,
@@ -85,7 +94,11 @@ impl TrainHub {
             latest_payload: RwLock::new(None),
             previous_trains: RwLock::new(HashMap::new()),
             stations_cache: RwLock::new(None),
+            stations_coords: RwLock::new(HashMap::new()),
             map_geometry_cache: RwLock::new(HashMap::new()),
+            rail_graph: RwLock::new(None),
+            train_paths_cache: RwLock::new(HashMap::new()),
+            tracked_detail_cache: RwLock::new(HashMap::new()),
             tracked_trains: RwLock::new(HashMap::new()),
             tracked_stations: RwLock::new(HashMap::new()),
             tx,
@@ -249,15 +262,149 @@ impl TrainHub {
         let raw_packed = rmp_serde::to_vec(&snapshot)
             .map_err(|e| format!("Failed to encode stations MessagePack: {e}"))?;
         let has_error = snapshot.error.is_some();
+        let coords_map: HashMap<String, (f64, f64)> = snapshot
+            .stations
+            .iter()
+            .map(|s| (s.name.trim().to_lowercase(), (s.lat, s.lon)))
+            .collect();
         let ws_packed = rmp_serde::to_vec(&WsServerMessage::Stations(snapshot))
             .map_err(|e| format!("Failed to encode stations WS MessagePack: {e}"))?;
 
         if !has_error {
+            *self.stations_coords.write().await = coords_map;
             *self.stations_cache.write().await =
                 Some((raw_packed.clone(), ws_packed.clone(), Instant::now()));
         }
 
         Ok((raw_packed, ws_packed))
+    }
+
+    async fn get_or_fetch_train_detail(
+        &self,
+        train_id: &str,
+        train_type: &str,
+        train_number: &str,
+    ) -> TrackedTrainDetail {
+        {
+            let guard = self.tracked_detail_cache.read().await;
+            if let Some((detail, fetched_at)) = guard.get(train_id)
+                && fetched_at.elapsed() < TRACKED_TRAIN_TTL
+                && detail.error.is_none()
+            {
+                return detail.clone();
+            }
+        }
+
+        let detail = self
+            .ipws
+            .fetch_train_detail(
+                train_id.to_string(),
+                train_type.to_string(),
+                train_number.to_string(),
+            )
+            .await;
+
+        if detail.error.is_none() {
+            self.tracked_detail_cache
+                .write()
+                .await
+                .insert(train_id.to_string(), (detail.clone(), Instant::now()));
+        }
+        detail
+    }
+
+    async fn get_rail_graph(&self) -> Option<Arc<RailGraph>> {
+        {
+            let guard = self.rail_graph.read().await;
+            if let Some(g) = guard.as_ref() {
+                return Some(Arc::clone(g));
+            }
+        }
+
+        let rails_path = self.rails_geojson_path.clone()?;
+        let built = tokio::task::spawn_blocking(move || {
+            RailGraph::from_geojson_file(Path::new(&rails_path))
+        })
+        .await
+        .ok()?
+        .ok()?;
+
+        let arc = Arc::new(built);
+        *self.rail_graph.write().await = Some(Arc::clone(&arc));
+        Some(arc)
+    }
+
+    /// Computes (or returns cached) segmented railway path for a train using TrainMapLib stops
+    /// and the server's rail network graph.
+    pub async fn get_train_path_ws_bytes(
+        &self,
+        train_id: String,
+        train_type: String,
+        train_number: String,
+    ) -> Result<Vec<u8>, String> {
+        {
+            let guard = self.train_paths_cache.read().await;
+            if let Some((bytes, computed_at)) = guard.get(&train_id)
+                && computed_at.elapsed() < TRAIN_PATH_TTL
+            {
+                return Ok(bytes.clone());
+            }
+        }
+
+        if self.stations_coords.read().await.is_empty() {
+            let _ = self.fetch_and_cache_stations().await;
+        }
+
+        let detail = self
+            .get_or_fetch_train_detail(&train_id, &train_type, &train_number)
+            .await;
+
+        let coords_map = self.stations_coords.read().await;
+        let mut resolved_stops: Vec<(String, f64, f64)> = Vec::new();
+        for stop in &detail.stops {
+            let norm = stop.name.trim().to_lowercase();
+            if let Some(&(lat, lon)) = coords_map.get(&norm) {
+                resolved_stops.push((stop.name.clone(), lat, lon));
+            }
+        }
+        drop(coords_map);
+
+        let segments = if resolved_stops.len() >= 2 {
+            if let Some(graph) = self.get_rail_graph().await {
+                tokio::task::spawn_blocking(move || graph.route_stops(&resolved_stops))
+                    .await
+                    .map_err(|e| format!("Rail routing task panicked: {e}"))?
+            } else {
+                resolved_stops
+                    .windows(2)
+                    .map(|pair| TrainPathSegment {
+                        from_station: pair[0].0.clone(),
+                        to_station: pair[1].0.clone(),
+                        coords: vec![[pair[0].1, pair[0].2], [pair[1].1, pair[1].2]],
+                    })
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+
+        let has_error = detail.error.is_some();
+        let path_data = TrainPathData {
+            id: train_id.clone(),
+            segments,
+            error: detail.error,
+        };
+        let ws_packed = rmp_serde::to_vec(&WsServerMessage::TrainPath(path_data))
+            .map_err(|e| format!("Failed to encode train path WS MessagePack: {e}"))?;
+
+        if !has_error {
+            self.train_paths_cache
+                .write()
+                .await
+                .insert(train_id, (ws_packed.clone(), Instant::now()));
+        }
+
+        Ok(ws_packed)
     }
 
     /// Returns cached station MessagePack bytes (refreshed at most once per hour).
@@ -418,8 +565,7 @@ impl TrainHub {
 
             for (train_id, train_type, train_number) in trains_to_fetch {
                 let detail = self
-                    .ipws
-                    .fetch_train_detail(train_id.clone(), train_type, train_number)
+                    .get_or_fetch_train_detail(&train_id, &train_type, &train_number)
                     .await;
                 if let Ok(packed) = rmp_serde::to_vec(&WsServerMessage::TrackedTrain(detail)) {
                     let subs: Vec<ClientId> = {

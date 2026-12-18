@@ -74,4 +74,6 @@ export interface TranslationDict {
   platform: string;
   loadingTimetable: string;
   noEntries: string;
+  stationsSection: string;
+  predictedDelay: string;
 }

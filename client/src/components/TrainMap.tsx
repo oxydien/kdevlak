@@ -4,7 +4,7 @@ import { THEME } from '../config/theme';
 import { t } from '../i18n';
 import type { MapQuality, MapVectorData } from '../types/map';
 import type { Station } from '../types/station';
-import type { TrackedTrainDetail } from '../types/tracking';
+import type { TrackedTrainDetail, TrainPathData } from '../types/tracking';
 import { formatTrainTitle, getTrainColor, type Train } from '../types/train';
 import { MAP_HEIGHT, MAP_WIDTH, projectLonLat } from '../utils/geo';
 import { drawMapBackground, getCompiledMapGeometry } from '../utils/mapRenderer';
@@ -22,6 +22,7 @@ export interface TrainMapProps {
   selectedStationSr70?: string | null;
   trackedIds?: string[];
   trackedDetails?: Record<string, TrackedTrainDetail>;
+  trainPaths?: Record<string, TrainPathData>;
   focusRequest: { lat: number; lon: number; seq: number } | null;
   onSelectTrain: (train: Train | null) => void;
   onSelectStation?: (station: Station | null) => void;
@@ -89,7 +90,12 @@ export function TrainMap(props: TrainMapProps) {
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let dragStart = { x: 0, y: 0, panX: 0, panY: 0, moved: false };
-  let pinchStart: { dist: number; zoom: number; midX: number; midY: number } | null = null;
+  let pinchStart: {
+    dist: number;
+    zoom: number;
+    worldMidX: number;
+    worldMidY: number;
+  } | null = null;
   let rafId = 0;
 
   // Pre-project train coordinates only when the train list updates
@@ -198,6 +204,7 @@ export function TrainMap(props: TrainMapProps) {
       selectedStationSr70: props.selectedStationSr70 ?? null,
       trackedIds: props.trackedIds ?? [],
       trackedDetails: props.trackedDetails ?? {},
+      trainPaths: props.trainPaths ?? {},
       nowMs: nowMs(),
       hoveredTrainId: hoveredTrain()?.id ?? null,
       hoveredStationSr70: hoveredStation()?.sr70 ?? null,
@@ -302,9 +309,39 @@ export function TrainMap(props: TrainMapProps) {
             const tr = state.items.find((it) => it.train.id === tid)?.train;
             if (!tr) continue;
             const detail = state.trackedDetails[tid];
-            const pred = predictTrainPosition(tr, detail, lookup, state.nowMs);
+            const trainPath = state.trainPaths[tid];
+            const pred = predictTrainPosition(tr, detail, lookup, state.nowMs, trainPath);
 
-            if (pred.route.length >= 2) {
+            if (trainPath && trainPath.segments.length > 0) {
+              ctx.save();
+              ctx.strokeStyle = THEME.ui.accent;
+              ctx.lineWidth = 2.4;
+              ctx.setLineDash([7, 4]);
+              for (let sIdx = 0; sIdx < trainPath.segments.length; sIdx++) {
+                const coords = trainPath.segments[sIdx].coords;
+                if (coords.length < 2) continue;
+                ctx.beginPath();
+                for (let cIdx = 0; cIdx < coords.length; cIdx++) {
+                  const rp = projectLonLat(coords[cIdx][1], coords[cIdx][0]);
+                  const rx = offsetX + (rp.x - panX) * scale;
+                  const ry = offsetY + (rp.y - panY) * scale;
+                  if (cIdx === 0) ctx.moveTo(rx, ry);
+                  else ctx.lineTo(rx, ry);
+                }
+                ctx.stroke();
+              }
+              ctx.setLineDash([]);
+              for (let rIdx = 0; rIdx < pred.route.length; rIdx++) {
+                const rp = projectLonLat(pred.route[rIdx].lon, pred.route[rIdx].lat);
+                const rx = offsetX + (rp.x - panX) * scale;
+                const ry = offsetY + (rp.y - panY) * scale;
+                ctx.beginPath();
+                ctx.arc(rx, ry, 2.8, 0, Math.PI * 2);
+                ctx.fillStyle = THEME.ui.accent;
+                ctx.fill();
+              }
+              ctx.restore();
+            } else if (pred.route.length >= 2) {
               ctx.save();
               ctx.beginPath();
               for (let rIdx = 0; rIdx < pred.route.length; rIdx++) {
@@ -419,15 +456,23 @@ export function TrainMap(props: TrainMapProps) {
     const worldX = oldPan.x + (localX - cam.offsetX) / cam.scale;
     const worldY = oldPan.y + (localY - cam.offsetY) / cam.scale;
     const newScale = cam.baseScale * newZ;
+    const nextPan = clampPan(
+      worldX - (localX - cam.offsetX) / newScale,
+      worldY - (localY - cam.offsetY) / newScale,
+      newZ,
+    );
 
     setZoom(newZ);
-    setPan(
-      clampPan(
-        worldX - (localX - cam.offsetX) / newScale,
-        worldY - (localY - cam.offsetY) / newScale,
-        newZ,
-      ),
-    );
+    setPan(nextPan);
+
+    // Keep active 1-pointer drag anchored if wheel-zooming while panning
+    if (dragging() && activePointers.size === 1) {
+      const [pt] = activePointers.values();
+      dragStart.x = pt.x;
+      dragStart.y = pt.y;
+      dragStart.panX = nextPan.x;
+      dragStart.panY = nextPan.y;
+    }
   };
 
   const resetView = () => {
@@ -510,14 +555,19 @@ export function TrainMap(props: TrainMapProps) {
       const p = pan();
       dragStart = { x: e.clientX, y: e.clientY, panX: p.x, panY: p.y, moved: false };
       setDragging(true);
-    } else if (activePointers.size === 2) {
+    } else if (activePointers.size === 2 && containerRef) {
+      const rect = containerRef.getBoundingClientRect();
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+      const cam = layout();
+      const p = pan();
       pinchStart = {
         dist: Math.max(dist, 1),
         zoom: zoom(),
-        midX: (pts[0].x + pts[1].x) / 2,
-        midY: (pts[0].y + pts[1].y) / 2,
+        worldMidX: p.x + (midX - cam.offsetX) / cam.scale,
+        worldMidY: p.y + (midY - cam.offsetY) / cam.scale,
       };
       dragStart.moved = true;
     }
@@ -528,11 +578,27 @@ export function TrainMap(props: TrainMapProps) {
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    if (activePointers.size === 2 && pinchStart) {
+    if (activePointers.size === 2 && pinchStart && containerRef) {
+      const rect = containerRef.getBoundingClientRect();
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const factor = (dist / pinchStart.dist) * (pinchStart.zoom / zoom());
-      zoomAt(factor, pinchStart.midX, pinchStart.midY);
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+
+      const newZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, pinchStart.zoom * (dist / pinchStart.dist)),
+      );
+      const cam = layout();
+      const newScale = cam.baseScale * newZoom;
+      setZoom(newZoom);
+      setPan(
+        clampPan(
+          pinchStart.worldMidX - (midX - cam.offsetX) / newScale,
+          pinchStart.worldMidY - (midY - cam.offsetY) / newScale,
+          newZoom,
+        ),
+      );
       return;
     }
 
@@ -572,7 +638,17 @@ export function TrainMap(props: TrainMapProps) {
       pinchStart = null;
     }
 
-    if (activePointers.size === 0) {
+    if (activePointers.size === 1) {
+      const [remaining] = activePointers.values();
+      const p = pan();
+      dragStart = {
+        x: remaining.x,
+        y: remaining.y,
+        panX: p.x,
+        panY: p.y,
+        moved: true,
+      };
+    } else if (activePointers.size === 0) {
       const wasMoved = dragStart.moved;
       setDragging(false);
       if (!wasMoved) {

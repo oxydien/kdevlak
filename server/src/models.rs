@@ -159,6 +159,23 @@ pub struct StationBoardData {
     pub error: Option<String>,
 }
 
+/// A single station-to-station track-snapped path segment.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrainPathSegment {
+    pub from_station: String,
+    pub to_station: String,
+    /// Ordered `[lat, lon]` coordinates along the railway track.
+    pub coords: Vec<[f64; 2]>,
+}
+
+/// Computed railway path for a selected train, split into station-based segments.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrainPathData {
+    pub id: String,
+    pub segments: Vec<TrainPathSegment>,
+    pub error: Option<String>,
+}
+
 /// Broad WebSocket server-to-client envelope (MessagePack map `{ "type": ..., "data": ... }`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -169,6 +186,7 @@ pub enum WsServerMessage {
     MapGeometry(MapVectorData),
     TrackedTrain(TrackedTrainDetail),
     StationBoard(StationBoardData),
+    TrainPath(TrainPathData),
     Pong {
         id: Option<String>,
     },
@@ -195,6 +213,13 @@ pub enum WsClientRequest {
         request_id: Option<String>,
         #[serde(default)]
         quality: Option<MapQuality>,
+    },
+    GetTrainPath {
+        #[serde(default)]
+        request_id: Option<String>,
+        id: String,
+        train_type: String,
+        train_number: String,
     },
     TrackTrain {
         id: String,

@@ -41,3 +41,15 @@ export interface StationBoardData {
   arrivals: BoardEntry[];
   error: string | null;
 }
+
+export interface TrainPathSegment {
+  from_station: string;
+  to_station: string;
+  coords: [number, number][]; // [lat, lon]
+}
+
+export interface TrainPathData {
+  id: string;
+  segments: TrainPathSegment[];
+  error: string | null;
+}
