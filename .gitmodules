@@ -1,3 +1,6 @@
-[submodule "trainmap-lib"]
-	path = trainmap-lib
+[submodule "server/trainmap-lib"]
+	path = server/trainmap-lib
 	url = git@github.com:oxydien/kdevlak_trainmap-lib.git
+[submodule "server/gatherer"]
+	path = server/gatherer
+	url = git@github.com:oxydien/kdevlak_gatherer.git

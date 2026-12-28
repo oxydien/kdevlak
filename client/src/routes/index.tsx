@@ -1,11 +1,10 @@
-import { List, Map as MapIcon, PanelRightOpenIcon, X } from '@lucide/solid';
 import { Title } from '@solidjs/meta';
-import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
+import { AppHeader } from '../components/AppHeader';
 import { IntroModal } from '../components/IntroModal';
-import { TrainMap } from '../components/TrainMap';
-import { TrainSidebar } from '../components/TrainSidebar';
+import { MapViewport } from '../components/MapViewport';
 import { THEME } from '../config/theme';
-import { AVAILABLE_LOCALES, getLocale, setLocale, t, type TranslationDict } from '../i18n';
+import { t } from '../i18n';
 import { createTrainSocket } from '../services/trainSocket';
 import type { Station } from '../types/station';
 import {
@@ -13,17 +12,10 @@ import {
   type Train,
   type TrainFilter,
 } from '../types/train';
+import {CircleAlertIcon} from "@lucide/solid";
 
 const INTRO_STORAGE_KEY = 'kdevlak.intro_dismissed';
-
-const FILTERS: { id: TrainFilter; labelKey: keyof TranslationDict }[] = [
-  { id: 'all', labelKey: 'filterAll' },
-  { id: 'express', labelKey: 'filterExpress' },
-  { id: 'fast', labelKey: 'filterFast' },
-  { id: 'regional', labelKey: 'filterRegional' },
-  { id: 'delayed', labelKey: 'filterDelayed' },
-  { id: 'special', labelKey: 'filterSpecial' },
-];
+const SHOW_STATIONS_STORAGE_KEY = 'kdevlak.layer.show_stations';
 
 export default function Home() {
   const {
@@ -61,18 +53,21 @@ export default function Home() {
     }
   };
 
-  // Stations are pushed initially over WebSocket; refresh once per hour via WS request
   onSettled(() => {
-    if (typeof window !== 'undefined' && !window.localStorage.getItem(INTRO_STORAGE_KEY)) {
-      setAboutOpen(true);
+    if (typeof window !== 'undefined') {
+      if (!window.localStorage.getItem(INTRO_STORAGE_KEY)) {
+        setAboutOpen(true);
+      }
+      const savedShowStations = window.localStorage.getItem(SHOW_STATIONS_STORAGE_KEY);
+      if (savedShowStations === '0' || savedShowStations === 'false') {
+        setShowStations(false);
+      }
     }
 
     const timer = setInterval(() => {
       sendWs({ type: 'get_stations' });
     }, 3_600_000);
-    return () => {
-      clearInterval(timer);
-    };
+    return () => clearInterval(timer);
   });
 
   // Flash Live indicator whenever a new snapshot arrives
@@ -179,34 +174,17 @@ export default function Home() {
   const handleFocusStation = (station: Station) =>
     handleFocusCoords(station.lat, station.lon);
 
-  const statusColor = createMemo(() => {
-    switch (socket.status) {
-      case 'connected':
-        return THEME.trains.regional;
-      case 'connecting':
-      case 'reconnecting':
-        return THEME.trains.delayModerate;
-      default:
-        return THEME.trains.delayHeavy;
+  const handleMobileViewChange = (view: 'map' | 'list') => {
+    if (view === 'list') {
+      const prevTrainId = selectedId();
+      if (prevTrainId) untrackTrain(prevTrainId);
+      const prevSr70 = selectedStationSr70();
+      if (prevSr70) closeStation(prevSr70);
+      setSelectedId(null);
+      setSelectedStationSr70(null);
     }
-  });
-
-  const isStatusPulsing = createMemo(
-    () => socket.status === 'connecting' || socket.status === 'reconnecting',
-  );
-
-  const statusLabel = createMemo(() => {
-    switch (socket.status) {
-      case 'connected':
-        return t('statusLive');
-      case 'connecting':
-        return t('statusConnecting');
-      case 'reconnecting':
-        return t('statusReconnecting');
-      default:
-        return t('statusDisconnected');
-    }
-  });
+    setMobileView(view);
+  };
 
   return (
     <div
@@ -218,228 +196,18 @@ export default function Home() {
     >
       <Title>{t('pageTitle')}</Title>
 
-      {/* Top Control Bar */}
-      <header
-        class="flex w-full min-w-0 flex-col gap-2 border-b p-2 sm:px-4 sm:py-2.5 lg:flex-row lg:items-center lg:justify-between"
-        style={{
-          'background-color': THEME.ui.bgSurface,
-          'border-color': THEME.ui.border,
-        }}
-      >
-        {/* Row 1: Brand, status, mobile view toggle & language switcher */}
-        <div class="flex min-w-0 items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-1 sm:gap-3">
-            <img src="/icon.svg" alt="" class="h-5 w-5 shrink-0" />
-            <h1
-              class="hidden truncate text-base leading-3 font-bold tracking-tight sm:block"
-              style={{ color: THEME.ui.textPrimary }}
-            >
-              {t('appTitle')}
-              <br />
-              <span
-                class="text-[0.5rem] font-medium tracking-widest"
-                style={{ color: THEME.ui.textMuted }}
-              >
-                www.kdevlak.cz
-              </span>
-            </h1>
-            <div
-              class="flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors duration-300"
-              style={
-                flashing()
-                  ? {
-                      'background-color': `${THEME.trains.regional}26`,
-                      'border-color': `${THEME.trains.regional}99`,
-                      color: THEME.trains.regional,
-                    }
-                  : {
-                      'background-color': THEME.ui.bgPrimary,
-                      'border-color': THEME.ui.border,
-                      color: THEME.ui.textPrimary,
-                    }
-              }
-            >
-              <span
-                class={[
-                  'live-conic-ring relative flex h-3.5 w-3.5 items-center justify-center rounded-full',
-                  socket.status === 'connected'
-                    ? socket.lastMessageSeq % 2 === 0
-                      ? 'live-conic-anim-a'
-                      : 'live-conic-anim-b'
-                    : '',
-                ]}
-                style={{ '--live-ring-color': statusColor() }}
-              >
-                <Show when={flashing()}>
-                  <span
-                    class="absolute inline-flex h-full w-full animate-ping rounded-full opacity-85"
-                    style={{ 'background-color': THEME.trains.regional }}
-                  />
-                </Show>
-                <span
-                  class={[
-                    'relative inline-flex h-1.5 w-1.5 rounded-full',
-                    isStatusPulsing() ? 'animate-pulse' : '',
-                  ]}
-                  style={{ 'background-color': statusColor() }}
-                />
-              </span>
-              <span>{statusLabel()}</span>
-            </div>
-            <Show when={socket.timestamp}>
-              <div class="hidden flex-col xl:flex">
-                <span
-                  class="font-mono text-[0.5rem]"
-                  style={{ color: THEME.ui.textSecondary }}
-                >
-                  {t("lastUpdateAt")}
-                </span>
-                <span
-                  class="font-mono text-[0.5rem]"
-                  style={{ color: THEME.ui.textSecondary }}
-                >
-                  {socket.timestamp}
-                </span>
-              </div>
-            </Show>
-          </div>
-
-          <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Mobile Map / List toggle */}
-            <div
-              class="flex items-center rounded-lg border p-0.5 lg:hidden"
-              style={{
-                'background-color': THEME.ui.bgPrimary,
-                'border-color': THEME.ui.border,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setMobileView('map')}
-                class="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition"
-                style={
-                  mobileView() === 'map'
-                    ? {
-                        'background-color': `${THEME.ui.accent}33`,
-                        color: THEME.ui.accent,
-                      }
-                    : { color: THEME.ui.textSecondary }
-                }
-              >
-                <MapIcon size={12} />
-                <span>{t('viewMap')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedId(null);
-                  setSelectedStationSr70(null);
-                  setMobileView('list');
-                }}
-                class="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition"
-                style={
-                  mobileView() === 'list'
-                    ? {
-                        'background-color': `${THEME.ui.accent}33`,
-                        color: THEME.ui.accent,
-                      }
-                    : { color: THEME.ui.textSecondary }
-                }
-              >
-                <List size={12} />
-                <span>{t('viewList')}</span>
-              </button>
-            </div>
-
-            {/* Language Switcher */}
-            <div
-              class="flex items-center rounded-lg border p-0.5"
-              style={{
-                'background-color': THEME.ui.bgPrimary,
-                'border-color': THEME.ui.border,
-              }}
-            >
-              <For each={AVAILABLE_LOCALES}>
-                {(loc) => (
-                  <button
-                    type="button"
-                    onClick={() => setLocale(loc.id)}
-                    class="theme-hover-text rounded-md px-1.5 py-1 text-[11px] font-semibold transition sm:px-2"
-                    style={
-                      getLocale() === loc.id
-                        ? {
-                            'background-color': `${THEME.ui.accent}33`,
-                            color: THEME.ui.accent,
-                          }
-                        : { color: THEME.ui.textSecondary }
-                    }
-                  >
-                    {loc.label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2 (mobile) / Right side (desktop): Search & Filters */}
-        <div class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-          <div class="relative w-full min-w-0 sm:w-52">
-            <input
-              type="text"
-              value={search()}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-              placeholder={t('searchPlaceholder')}
-              class="theme-input w-full min-w-0 rounded-lg border py-1.5 pr-7 pl-3 text-xs focus:outline-none"
-              style={{
-                'background-color': THEME.ui.bgPrimary,
-                'border-color': THEME.ui.border,
-                color: THEME.ui.textPrimary,
-              }}
-            />
-            <Show when={search().length > 0}>
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label={t('clearSearch')}
-                title={t('clearSearch')}
-                class="theme-hover-text absolute top-1/2 right-1.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded transition"
-                style={{ color: THEME.ui.textMuted }}
-              >
-                <X size={13} />
-              </button>
-            </Show>
-          </div>
-
-          <div
-            class="flex w-full min-w-0 items-center gap-1 overflow-x-auto rounded-lg border p-0.5 sm:w-auto"
-            style={{
-              'background-color': THEME.ui.bgPrimary,
-              'border-color': THEME.ui.border,
-            }}
-          >
-            <For each={FILTERS}>
-              {(item) => (
-                <button
-                  type="button"
-                  onClick={() => setFilter(item.id)}
-                  class="theme-hover-text shrink-0 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition"
-                  style={
-                    filter() === item.id
-                      ? {
-                          'background-color': `${THEME.ui.accent}33`,
-                          color: THEME.ui.accent,
-                        }
-                      : { color: THEME.ui.textSecondary }
-                  }
-                >
-                  {t(item.labelKey)}
-                </button>
-              )}
-            </For>
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        status={socket.status}
+        timestamp={socket.timestamp}
+        lastMessageSeq={socket.lastMessageSeq}
+        flashing={flashing()}
+        mobileView={mobileView()}
+        onChangeMobileView={handleMobileViewChange}
+        search={search()}
+        onSearchChange={setSearch}
+        filter={filter()}
+        onFilterChange={setFilter}
+      />
 
       <Show when={socket.error}>
         {(err) => (
@@ -451,124 +219,44 @@ export default function Home() {
               color: THEME.ui.textPrimary,
             }}
           >
-            {err()}
+            <CircleAlertIcon class="inline"/>&nbsp;{err()}
           </div>
         )}
       </Show>
 
-      {/* Main Content */}
-      <main class="relative flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* Map Container (always mounted on desktop; shown on mobile when mobileView === 'map') */}
-        <div
-          class={[
-            'relative min-h-0 flex-1',
-            mobileView() === 'map' ? 'block' : 'hidden lg:block',
-          ]}
-        >
-          <TrainMap
-            trains={filteredTrains()}
-            stations={socket.stations}
-            mapGeometry={socket.mapGeometry}
-            mapGeometries={socket.mapGeometries}
-            onRequestMapQuality={requestMapQuality}
-            showStations={showStations()}
-            onToggleStations={() => setShowStations((v) => !v)}
-            selectedId={selectedId()}
-            selectedStationSr70={selectedStationSr70()}
-            trackedIds={socket.trackedIds}
-            trackedDetails={socket.trackedDetails}
-            trainPaths={socket.trainPaths}
-            focusRequest={focusRequest()}
-            onSelectTrain={handleSelectTrain}
-            onSelectStation={handleSelectStation}
-            onOpenAbout={() => setAboutOpen(true)}
-          />
-
-          {/* Desktop button to reopen collapsed sidebar */}
-          <Show when={!sidebarOpen()}>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              class="theme-hover-surface absolute right-4 bottom-16 z-10 hidden items-center gap-1.5 rounded-xl border p-2 text-xs font-semibold shadow-xl backdrop-blur transition lg:flex"
-              style={{
-                'background-color': `${THEME.ui.bgSurface}e6`,
-                'border-color': THEME.ui.border,
-                color: THEME.ui.textPrimary,
-              }}
-            >
-              <span>
-                <PanelRightOpenIcon />
-              </span>
-            </button>
-          </Show>
-        </div>
-
-        {/* Desktop Collapsible Sidebar */}
-        <Show when={sidebarOpen()}>
-          <div class="hidden lg:flex lg:h-full lg:min-h-0">
-            <TrainSidebar
-              trains={filteredTrains()}
-              stations={socket.stations}
-              matchingStations={matchingStations()}
-              selectedTrain={selectedTrain()}
-              selectedStation={selectedStation()}
-              trackedIds={socket.trackedIds}
-              trackedDetails={socket.trackedDetails}
-              stationBoards={socket.stationBoards}
-              onSelectTrain={handleSelectTrain}
-              onSelectStation={handleSelectStation}
-              onFocusTrain={handleFocusTrain}
-              onFocusStation={handleFocusStation}
-              onCollapse={() => setSidebarOpen(false)}
-            />
-          </div>
-        </Show>
-
-        {/* Mobile List View */}
-        <Show when={mobileView() === 'list'}>
-          <div class="flex min-h-0 flex-1 flex-col lg:hidden">
-            <TrainSidebar
-              trains={filteredTrains()}
-              stations={socket.stations}
-              matchingStations={matchingStations()}
-              selectedTrain={selectedTrain()}
-              selectedStation={selectedStation()}
-              trackedIds={socket.trackedIds}
-              trackedDetails={socket.trackedDetails}
-              stationBoards={socket.stationBoards}
-              onSelectTrain={handleSelectTrain}
-              onSelectStation={handleSelectStation}
-              onFocusTrain={handleFocusTrain}
-              onFocusStation={handleFocusStation}
-            />
-          </div>
-        </Show>
-
-        {/* Mobile Selected Train/Station Bottom Sheet (over Map) */}
-        <Show
-          when={
-            mobileView() === 'map' &&
-            (selectedTrain() !== null || selectedStation() !== null)
+      <MapViewport
+        trains={filteredTrains()}
+        stations={socket.stations}
+        matchingStations={matchingStations()}
+        mapGeometry={socket.mapGeometry}
+        mapGeometries={socket.mapGeometries}
+        onRequestMapQuality={requestMapQuality}
+        showStations={showStations()}
+        onToggleStations={() => {
+          const next = !showStations();
+          setShowStations(next);
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(SHOW_STATIONS_STORAGE_KEY, next ? '1' : '0');
           }
-        >
-          <div class="absolute right-0 bottom-0 left-0 z-20 flex max-h-[55dvh] flex-col overflow-hidden shadow-2xl lg:hidden">
-            <TrainSidebar
-              trains={filteredTrains()}
-              stations={socket.stations}
-              matchingStations={matchingStations()}
-              selectedTrain={selectedTrain()}
-              selectedStation={selectedStation()}
-              trackedIds={socket.trackedIds}
-              trackedDetails={socket.trackedDetails}
-              stationBoards={socket.stationBoards}
-              onSelectTrain={handleSelectTrain}
-              onSelectStation={handleSelectStation}
-              onFocusTrain={handleFocusTrain}
-              onFocusStation={handleFocusStation}
-            />
-          </div>
-        </Show>
-      </main>
+        }}
+        selectedId={selectedId()}
+        selectedTrain={selectedTrain()}
+        selectedStationSr70={selectedStationSr70()}
+        selectedStation={selectedStation()}
+        trackedIds={socket.trackedIds}
+        trackedDetails={socket.trackedDetails}
+        trainPaths={socket.trainPaths}
+        stationBoards={socket.stationBoards}
+        focusRequest={focusRequest()}
+        mobileView={mobileView()}
+        sidebarOpen={sidebarOpen()}
+        onSetSidebarOpen={setSidebarOpen}
+        onSelectTrain={handleSelectTrain}
+        onSelectStation={handleSelectStation}
+        onFocusTrain={handleFocusTrain}
+        onFocusStation={handleFocusStation}
+        onOpenAbout={() => setAboutOpen(true)}
+      />
 
       <IntroModal open={aboutOpen()} onClose={dismissAbout} />
     </div>

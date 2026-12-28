@@ -23,17 +23,6 @@ pub fn health(hub: &State<Arc<TrainHub>>) -> Json<HealthResponse> {
     })
 }
 
-#[get("/api/stations")]
-pub async fn stations(
-    hub: &State<Arc<TrainHub>>,
-) -> Result<(ContentType, Vec<u8>), (Status, String)> {
-    let bytes = hub
-        .get_stations_bytes()
-        .await
-        .map_err(|e| (Status::InternalServerError, e))?;
-    Ok((ContentType::new("application", "msgpack"), bytes))
-}
-
 fn encode_ws_error(request_id: Option<String>, message: String) -> Option<Vec<u8>> {
     rmp_serde::to_vec(&WsServerMessage::Error {
         request_id,
@@ -197,10 +186,5 @@ fn ws_stream_channel(ws: WebSocket, hub: Arc<TrainHub>) -> rocket_ws::Channel<'s
 
 #[get("/ws")]
 pub fn ws_channel(ws: WebSocket, hub: &State<Arc<TrainHub>>) -> rocket_ws::Channel<'static> {
-    ws_stream_channel(ws, Arc::clone(hub.inner()))
-}
-
-#[get("/ws/trains")]
-pub fn ws_trains(ws: WebSocket, hub: &State<Arc<TrainHub>>) -> rocket_ws::Channel<'static> {
     ws_stream_channel(ws, Arc::clone(hub.inner()))
 }

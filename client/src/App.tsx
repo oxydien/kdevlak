@@ -15,13 +15,14 @@ export default function App() {
           <Loading
             fallback={
               <main
-                class="flex h-screen w-screen items-center justify-center"
+                class="flex flex-col h-screen w-screen items-center justify-center gap-2"
                 style={{
                   'background-color': THEME.ui.bgPrimary,
                   color: THEME.ui.textSecondary,
                 }}
               >
-                Loading…
+                <img src="/icon-simplified.svg" alt="" class="h-15 w-15 shrink-0 animate-pulse" />
+                <b>Loading…</b>
               </main>
             }
           >

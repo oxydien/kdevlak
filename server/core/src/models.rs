@@ -117,7 +117,7 @@ pub struct TrackedStop {
     pub stand: Option<String>,
 }
 
-/// Detailed live info for a tracked train (from TrainMapLib).
+/// Detailed live info for a tracked train (from TrainMapLib / RTZ).
 #[derive(Debug, Clone, Serialize)]
 pub struct TrackedTrainDetail {
     pub id: String,
@@ -130,6 +130,8 @@ pub struct TrackedTrainDetail {
     pub stops: Vec<TrackedStop>,
     pub remarks: Vec<String>,
     pub error: Option<String>,
+    /// WGS84 `[lat, lon]` polylines from RTZ `loadDetail` when available.
+    pub route_coords: Vec<Vec<[f64; 2]>>,
 }
 
 /// A single departure or arrival row on a station board (from TrainMapLib).
@@ -240,6 +242,141 @@ pub enum WsClientRequest {
         #[serde(default)]
         id: Option<String>,
     },
+}
+
+impl From<gatherer::Train> for Train {
+    fn from(t: gatherer::Train) -> Self {
+        Self {
+            id: t.id,
+            lat: t.lat,
+            lon: t.lon,
+            x: t.x,
+            y: t.y,
+            azimuth: t.azimuth,
+            train_type: t.train_type,
+            train_number: t.train_number,
+            train_name: t.train_name,
+            carrier: t.carrier,
+            carrier_id: t.carrier_id,
+            origin: t.origin,
+            destination: t.destination,
+            confirmed_station: t.confirmed_station,
+            confirmed_sr70: t.confirmed_sr70,
+            scheduled_dep: t.scheduled_dep,
+            expected_dep: t.expected_dep,
+            next_station: t.next_station,
+            next_station_note: t.next_station_note,
+            next_station_sr70: t.next_station_sr70,
+            scheduled_arr: t.scheduled_arr,
+            expected_arr: t.expected_arr,
+            delay_min: t.delay_min,
+            delay_text: t.delay_text,
+            flags: t.flags,
+            diversion: t.diversion,
+        }
+    }
+}
+
+impl From<gatherer::TrainSnapshot> for TrainSnapshot {
+    fn from(s: gatherer::TrainSnapshot) -> Self {
+        let trains: Vec<Train> = s.trains.into_iter().map(Train::from).collect();
+        let count = trains.len();
+        Self {
+            timestamp: s.timestamp,
+            fetched_at_ms: s.fetched_at_ms,
+            count,
+            trains,
+            error: s.error,
+        }
+    }
+}
+
+impl From<gatherer::Station> for Station {
+    fn from(s: gatherer::Station) -> Self {
+        Self {
+            sr70: s.sr70,
+            name: s.name,
+            lat: s.lat,
+            lon: s.lon,
+            importance: s.importance,
+            notification: s.notification,
+            reconstruction: s.reconstruction,
+        }
+    }
+}
+
+impl From<gatherer::StationSnapshot> for StationSnapshot {
+    fn from(s: gatherer::StationSnapshot) -> Self {
+        let stations: Vec<Station> = s.stations.into_iter().map(Station::from).collect();
+        let count = stations.len();
+        Self {
+            fetched_at_ms: s.fetched_at_ms,
+            count,
+            stations,
+            error: s.error,
+        }
+    }
+}
+
+impl From<gatherer::TrainStop> for TrackedStop {
+    fn from(s: gatherer::TrainStop) -> Self {
+        Self {
+            key: s.key,
+            name: s.name,
+            arrival_ms: s.arrival_ms,
+            departure_ms: s.departure_ms,
+            stand: s.stand,
+        }
+    }
+}
+
+impl From<gatherer::TrainDetail> for TrackedTrainDetail {
+    fn from(d: gatherer::TrainDetail) -> Self {
+        Self {
+            id: d.id,
+            fetched_at_ms: d.fetched_at_ms,
+            occupancy: d.occupancy,
+            delay_min: d.delay_min,
+            delay_message: d.delay_message,
+            location: d.location,
+            next_station: d.next_station,
+            stops: d.stops.into_iter().map(TrackedStop::from).collect(),
+            remarks: d.remarks,
+            error: d.error,
+            route_coords: d.route_coords,
+        }
+    }
+}
+
+impl From<gatherer::BoardEntry> for BoardEntry {
+    fn from(e: gatherer::BoardEntry) -> Self {
+        Self {
+            train_type: e.train_type,
+            train_number: e.train_number,
+            line: e.line,
+            time_ms: e.time_ms,
+            destination: e.destination,
+            direction: e.direction,
+            stand: e.stand,
+            track: e.track,
+            carrier: e.carrier,
+            delay_min: e.delay_min,
+            delay_message: e.delay_message,
+        }
+    }
+}
+
+impl From<gatherer::StationBoard> for StationBoardData {
+    fn from(b: gatherer::StationBoard) -> Self {
+        Self {
+            sr70: b.sr70,
+            name: b.name,
+            fetched_at_ms: b.fetched_at_ms,
+            departures: b.departures.into_iter().map(BoardEntry::from).collect(),
+            arrivals: b.arrivals.into_iter().map(BoardEntry::from).collect(),
+            error: b.error,
+        }
+    }
 }
 
 #[cfg(test)]

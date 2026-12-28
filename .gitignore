@@ -1,8 +1,8 @@
-/helper/target
-/helper/data
-/helper/py/.venv
+/utils/data
+/utils/py/.venv
 /server/target
 
 /.idea/
 *.geojson
 /target/
+Cargo.lock

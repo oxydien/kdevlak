@@ -1,12 +1,11 @@
 use crate::config::AppConfig;
-use crate::fetcher::TrainFetcher;
-use crate::ipws_service::IpwsService;
 use crate::map_geometry::build_map_vector_data;
 use crate::models::{
-    MapQuality, TrackedTrainDetail, Train, TrainDelta, TrainPathData, TrainPathSegment,
-    WsServerMessage,
+    MapQuality, StationBoardData, StationSnapshot, TrackedTrainDetail, Train, TrainDelta,
+    TrainPathData, TrainPathSegment, TrainSnapshot, WsServerMessage,
 };
 use crate::rail_graph::RailGraph;
+use gatherer::TrainGatherer;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -54,8 +53,7 @@ pub struct TrainHub {
     fetch_interval: Duration,
     map_geojson_path: Option<String>,
     rails_geojson_path: Option<String>,
-    fetcher: TrainFetcher,
-    ipws: IpwsService,
+    gatherer: TrainGatherer,
 }
 
 pub struct ClientGuard {
@@ -85,6 +83,7 @@ impl TrainHub {
         let fetch_interval = config.fetch_interval;
         let map_geojson_path = config.map_geojson_path.clone();
         let rails_geojson_path = config.rails_geojson_path.clone();
+        let gatherer_cfg = config.to_gatherer_config();
         Arc::new(Self {
             next_client_id: AtomicU64::new(1),
             active_clients: AtomicUsize::new(0),
@@ -105,8 +104,7 @@ impl TrainHub {
             fetch_interval,
             map_geojson_path,
             rails_geojson_path,
-            fetcher: TrainFetcher::new(config),
-            ipws: IpwsService::new(),
+            gatherer: TrainGatherer::new(gatherer_cfg),
         })
     }
 
@@ -258,7 +256,7 @@ impl TrainHub {
             }
         }
 
-        let snapshot = self.fetcher.fetch_stations_snapshot().await;
+        let snapshot = StationSnapshot::from(self.gatherer.fetch_stations().await);
         let raw_packed = rmp_serde::to_vec(&snapshot)
             .map_err(|e| format!("Failed to encode stations MessagePack: {e}"))?;
         let has_error = snapshot.error.is_some();
@@ -295,14 +293,11 @@ impl TrainHub {
             }
         }
 
-        let detail = self
-            .ipws
-            .fetch_train_detail(
-                train_id.to_string(),
-                train_type.to_string(),
-                train_number.to_string(),
-            )
-            .await;
+        let detail = TrackedTrainDetail::from(
+            self.gatherer
+                .fetch_train_detail(train_id, train_type, train_number)
+                .await,
+        );
 
         if detail.error.is_none() {
             self.tracked_detail_cache
@@ -359,33 +354,46 @@ impl TrainHub {
             .get_or_fetch_train_detail(&train_id, &train_type, &train_number)
             .await;
 
-        let coords_map = self.stations_coords.read().await;
-        let mut resolved_stops: Vec<(String, f64, f64)> = Vec::new();
-        for stop in &detail.stops {
-            let norm = stop.name.trim().to_lowercase();
-            if let Some(&(lat, lon)) = coords_map.get(&norm) {
-                resolved_stops.push((stop.name.clone(), lat, lon));
-            }
-        }
-        drop(coords_map);
-
-        let segments = if resolved_stops.len() >= 2 {
-            if let Some(graph) = self.get_rail_graph().await {
-                tokio::task::spawn_blocking(move || graph.route_stops(&resolved_stops))
-                    .await
-                    .map_err(|e| format!("Rail routing task panicked: {e}"))?
-            } else {
-                resolved_stops
-                    .windows(2)
-                    .map(|pair| TrainPathSegment {
-                        from_station: pair[0].0.clone(),
-                        to_station: pair[1].0.clone(),
-                        coords: vec![[pair[0].1, pair[0].2], [pair[1].1, pair[1].2]],
-                    })
-                    .collect()
-            }
+        let segments = if !detail.route_coords.is_empty() {
+            detail
+                .route_coords
+                .iter()
+                .filter(|line| line.len() >= 2)
+                .map(|line| TrainPathSegment {
+                    from_station: String::new(),
+                    to_station: String::new(),
+                    coords: line.clone(),
+                })
+                .collect()
         } else {
-            Vec::new()
+            let coords_map = self.stations_coords.read().await;
+            let mut resolved_stops: Vec<(String, f64, f64)> = Vec::new();
+            for stop in &detail.stops {
+                let norm = stop.name.trim().to_lowercase();
+                if let Some(&(lat, lon)) = coords_map.get(&norm) {
+                    resolved_stops.push((stop.name.clone(), lat, lon));
+                }
+            }
+            drop(coords_map);
+
+            if resolved_stops.len() >= 2 {
+                if let Some(graph) = self.get_rail_graph().await {
+                    tokio::task::spawn_blocking(move || graph.route_stops(&resolved_stops))
+                        .await
+                        .map_err(|e| format!("Rail routing task panicked: {e}"))?
+                } else {
+                    resolved_stops
+                        .windows(2)
+                        .map(|pair| TrainPathSegment {
+                            from_station: pair[0].0.clone(),
+                            to_station: pair[1].0.clone(),
+                            coords: vec![[pair[0].1, pair[0].2], [pair[1].1, pair[1].2]],
+                        })
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            }
         };
 
         let has_error = detail.error.is_some();
@@ -477,7 +485,7 @@ impl TrainHub {
                 }
             }
 
-            let snapshot = self.fetcher.fetch_snapshot().await;
+            let snapshot = TrainSnapshot::from(self.gatherer.fetch_trains().await);
             let count = snapshot.count;
 
             let (delta_msg, changed_count, removed_count) = {
@@ -600,7 +608,8 @@ impl TrainHub {
             };
 
             for (sr70, name) in stations_to_fetch {
-                let board = self.ipws.fetch_station_board(sr70.clone(), name).await;
+                let board =
+                    StationBoardData::from(self.gatherer.fetch_station_board(&sr70, &name).await);
                 if let Ok(packed) = rmp_serde::to_vec(&WsServerMessage::StationBoard(board)) {
                     let subs: Vec<ClientId> = {
                         let mut ts = self.tracked_stations.write().await;

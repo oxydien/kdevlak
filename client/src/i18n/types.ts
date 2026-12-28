@@ -76,4 +76,6 @@ export interface TranslationDict {
   noEntries: string;
   stationsSection: string;
   predictedDelay: string;
+  layersTitle: string;
+  simpleRailsToggle: string;
 }

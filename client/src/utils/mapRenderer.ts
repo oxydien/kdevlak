@@ -30,10 +30,11 @@ export interface CompiledMapGeometry {
   outlineStroke: number;
   outlinePath: Path2D;
   railLayers: CompiledRailLayer[];
+  simpleRailChunks: RailChunk[];
 }
 
-const GRID_COLS = 10;
-const GRID_ROWS = 6;
+const GRID_COLS = 20;
+const GRID_ROWS = 12;
 const NUM_RE = /-?\d+(?:\.\d+)?/g;
 
 function parsePathBounds(pathStr: string): [number, number, number, number] | null {
@@ -110,11 +111,17 @@ export function getCompiledMapGeometry(data: MapVectorData): CompiledMapGeometry
   if (cached) return cached;
 
   const outlinePath = new Path2D(data.outline_paths.join(''));
-  const railLayers: CompiledRailLayer[] = data.rail_layers.map((layer) => ({
-    color: layer.color,
-    width: layer.width,
-    chunks: buildRailChunks(layer.paths, data.width, data.height),
-  }));
+  const allPaths: string[] = [];
+  const railLayers: CompiledRailLayer[] = data.rail_layers.map((layer) => {
+    for (let i = 0; i < layer.paths.length; i++) {
+      allPaths.push(layer.paths[i]);
+    }
+    return {
+      color: layer.color,
+      width: layer.width,
+      chunks: buildRailChunks(layer.paths, data.width, data.height),
+    };
+  });
 
   const compiled: CompiledMapGeometry = {
     width: data.width,
@@ -123,6 +130,7 @@ export function getCompiledMapGeometry(data: MapVectorData): CompiledMapGeometry
     outlineStroke: data.outline_stroke,
     outlinePath,
     railLayers,
+    simpleRailChunks: buildRailChunks(allPaths, data.width, data.height),
   };
   compiledCache.set(data, compiled);
   return compiled;
@@ -176,6 +184,7 @@ export interface DrawMapBackgroundParams {
   panY: number;
   zoom: number;
   compiledMap: CompiledMapGeometry | null;
+  simpleRails?: boolean;
   onFallbackImageLoad: () => void;
 }
 
@@ -190,16 +199,13 @@ export function drawMapBackground({
   panY,
   zoom,
   compiledMap,
+  simpleRails = false,
   onFallbackImageLoad,
 }: DrawMapBackgroundParams): void {
   const worldX = offsetX - panX * scale;
   const worldY = offsetY - panY * scale;
   const worldW = MAP_WIDTH * scale;
   const worldH = MAP_HEIGHT * scale;
-
-  // Map backdrop
-  //ctx.fillStyle = THEME.map.backdrop;
-  //ctx.fillRect(worldX, worldY, worldW, worldH);
 
   // Country outline + spatially-culled rail layers
   if (compiledMap) {
@@ -215,20 +221,18 @@ export function drawMapBackground({
     ctx.save();
     ctx.translate(worldX, worldY);
     ctx.scale(sx, sy);
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
+    // Bevel/butt avoids expensive circular cap/join tessellation on thousands of segments in Firefox
+    ctx.lineJoin = 'bevel';
+    ctx.lineCap = 'butt';
 
     ctx.strokeStyle = compiledMap.outlineColor;
     ctx.lineWidth = compiledMap.outlineStroke * strokeDampen;
     ctx.stroke(compiledMap.outlinePath);
 
-    for (let i = 0; i < compiledMap.railLayers.length; i++) {
-      const layer = compiledMap.railLayers[i];
-      // Client-side LOD: skip finer/secondary rail layers when zoomed out
-      if (zoom < 1.8 && i > 0 && layer.width < 0.9) continue;
-      ctx.strokeStyle = layer.color;
-      ctx.lineWidth = layer.width * strokeDampen;
-      const chunks = layer.chunks;
+    if (simpleRails) {
+      const chunks = compiledMap.simpleRailChunks;
+      ctx.strokeStyle = THEME.map.simpleRail;
+      ctx.lineWidth = 1.0 * strokeDampen;
       for (let c = 0; c < chunks.length; c++) {
         const ch = chunks[c];
         if (
@@ -240,6 +244,27 @@ export function drawMapBackground({
           continue;
         }
         ctx.stroke(ch.path);
+      }
+    } else {
+      for (let i = 0; i < compiledMap.railLayers.length; i++) {
+        const layer = compiledMap.railLayers[i];
+        // Client-side LOD: skip finer/secondary rail layers when zoomed out
+        if (zoom < 1.8 && i > 0 && layer.width < 0.9) continue;
+        ctx.strokeStyle = layer.color;
+        ctx.lineWidth = layer.width * strokeDampen;
+        const chunks = layer.chunks;
+        for (let c = 0; c < chunks.length; c++) {
+          const ch = chunks[c];
+          if (
+            ch.maxX < viewMinX ||
+            ch.minX > viewMaxX ||
+            ch.maxY < viewMinY ||
+            ch.minY > viewMaxY
+          ) {
+            continue;
+          }
+          ctx.stroke(ch.path);
+        }
       }
     }
     ctx.restore();
@@ -280,34 +305,50 @@ export function drawMapBackground({
   ctx.stroke();
   ctx.restore();
 
-  // City references
+  // City references (batched dots, then labels)
   const sqrtZoom = Math.sqrt(zoom);
+  const zoomFactor = Math.min(2.2, sqrtZoom) / sqrtZoom;
   const drawCities = (
     cities: typeof PROJECTED_MAJOR_CITIES,
     baseRadius: number,
     fontSize: number,
     alwaysLabel: boolean,
   ) => {
-    ctx.textBaseline = 'middle';
+    const visibleLabels: { x: number; y: number; name: string; major: boolean }[] = [];
+
+    ctx.beginPath();
     for (let i = 0; i < cities.length; i++) {
       const city = cities[i];
       const cx = offsetX + (city.x - panX) * scale;
       const cy = offsetY + (city.y - panY) * scale;
       if (cx < -60 || cx > width + 60 || cy < -20 || cy > height + 20) continue;
 
-      const r = (city.major ? 3.2 : baseRadius) / sqrtZoom * Math.min(2.2, sqrtZoom);
-      ctx.beginPath();
+      const r = (city.major ? 3.2 : baseRadius) * zoomFactor;
+      ctx.moveTo(cx + r, cy);
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = THEME.map.cityDot;
-      ctx.fill();
-      ctx.strokeStyle = THEME.map.cityStroke;
-      ctx.lineWidth = 0.75;
-      ctx.stroke();
 
       if (alwaysLabel || city.major || zoom >= 1.5) {
-        ctx.font = `${city.major ? '600' : '400'} ${fontSize}px system-ui, sans-serif`;
-        ctx.fillStyle = THEME.map.cityLabel;
-        ctx.fillText(city.name, cx + r + 4, cy);
+        visibleLabels.push({ x: cx + r + 4, y: cy, name: city.name, major: Boolean(city.major) });
+      }
+    }
+    ctx.fillStyle = THEME.map.cityDot;
+    ctx.fill();
+    ctx.strokeStyle = THEME.map.cityStroke;
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+
+    if (visibleLabels.length > 0) {
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = THEME.map.cityLabel;
+      let lastFont = '';
+      for (let i = 0; i < visibleLabels.length; i++) {
+        const lbl = visibleLabels[i];
+        const font = `${lbl.major ? '600' : '400'} ${fontSize}px system-ui, sans-serif`;
+        if (font !== lastFont) {
+          ctx.font = font;
+          lastFont = font;
+        }
+        ctx.fillText(lbl.name, lbl.x, lbl.y);
       }
     }
   };

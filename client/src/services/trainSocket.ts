@@ -200,6 +200,7 @@ function decodeTrackedDetail(raw: unknown): TrackedTrainDetail {
     [number | null, string, number | null, number | null, string | null][],
     string[],
     string | null,
+    [number, number][][]?,
   ];
   const stops: TrackedStop[] = Array.isArray(row[7])
     ? row[7].map((s) => ({
@@ -221,6 +222,7 @@ function decodeTrackedDetail(raw: unknown): TrackedTrainDetail {
     stops,
     remarks: Array.isArray(row[8]) ? row[8] : [],
     error: row[9] ?? null,
+    route_coords: Array.isArray(row[10]) ? row[10] : [],
   };
 }
 

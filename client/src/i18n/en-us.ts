@@ -79,4 +79,6 @@ export const enUs: TranslationDict = {
   noEntries: 'No entries available.',
   stationsSection: 'Stations',
   predictedDelay: 'Live',
+  layersTitle: 'Layers',
+  simpleRailsToggle: 'Simple rails',
 };

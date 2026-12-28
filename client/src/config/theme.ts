@@ -17,6 +17,7 @@ export const THEME = {
   map: {
     backdrop: '#191724',
     graticule: '#1f1d2e',
+    simpleRail: '#6e6a86',
     cityDot: '#26233a',
     cityStroke: '#403d52',
     cityLabel: '#403d52',

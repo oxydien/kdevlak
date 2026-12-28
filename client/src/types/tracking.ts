@@ -17,6 +17,7 @@ export interface TrackedTrainDetail {
   stops: TrackedStop[];
   remarks: string[];
   error: string | null;
+  route_coords: [number, number][][];
 }
 
 export interface BoardEntry {

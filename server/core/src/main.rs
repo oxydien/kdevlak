@@ -1,8 +1,5 @@
 mod config;
-mod decoder;
-mod fetcher;
 mod hub;
-mod ipws_service;
 mod map_geometry;
 mod models;
 mod rail_graph;
@@ -28,9 +25,7 @@ async fn main() -> Result<(), rocket::Error> {
         .manage(config)
         .mount("/", routes![
             ws::health,
-            ws::stations,
             ws::ws_channel,
-            ws::ws_trains,
             frontend::index,
             frontend::assets
         ])

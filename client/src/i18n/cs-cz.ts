@@ -79,4 +79,6 @@ export const csCz: TranslationDict = {
   noEntries: 'Žádné záznamy.',
   stationsSection: 'Stanice',
   predictedDelay: 'Živě',
+  layersTitle: 'Vrstvy',
+  simpleRailsToggle: 'Jednoduché koleje',
 };
